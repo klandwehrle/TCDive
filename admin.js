@@ -1,0 +1,662 @@
+/* Dive Team Inventory — admin, reports and labels */
+'use strict';
+
+async function adminCall(action, data, okMsg) {
+  try {
+    const r = await api(action, data);
+    if (okMsg) toast(okMsg);
+    await refreshBoot(false);
+    return r;
+  } catch (e) {
+    toast(e.message, 'bad');
+    throw e;
+  }
+}
+function needOnline() {
+  if (navigator.onLine === false) { toast('Admin changes need a connection.', 'bad'); return false; }
+  return true;
+}
+function adminGuard() {
+  if (!isAdmin()) { setPage('Admin', '<div class="err-msg">Admins only.</div><a class="btn block" href="#/">Home</a>'); return false; }
+  return true;
+}
+const agencyOpts = () => st().agencies.map(a => [a.AgencyID, a.Name]);
+const vehicleOpts = () => st().vehicles.map(v => {
+  const a = st().agencies.find(x => x.AgencyID === v.AgencyID);
+  return [v.VehicleID, v.Name + (a && st().agencies.length > 1 ? ' (' + a.Name + ')' : '')];
+});
+const compOpts = vid => [['', '— no compartment —']].concat(vehComps(vid).map(c => [c.CompartmentID, c.Name]));
+
+/** Up / down buttons for reorderable rows. */
+function orderBtns(table, id) {
+  return '<button class="iconbtn" data-up="' + table + '|' + id + '" aria-label="Move up">↑</button><button class="iconbtn" data-down="' + table + '|' + id + '" aria-label="Move down">↓</button>';
+}
+function wireOrder(lists) {
+  const go = async (b, dir) => {
+    if (!needOnline()) return;
+    const [table, id] = (b.dataset.up || b.dataset.down).split('|');
+    const ids = lists[table]();
+    const i = ids.indexOf(id), j = i + dir;
+    if (i < 0 || j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    await adminCall('reorder', { table, ids });
+    render();
+  };
+  onClick('[data-up]', (e, b) => go(b, -1));
+  onClick('[data-down]', (e, b) => go(b, 1));
+}
+
+async function saveRec(table, rec, msg) {
+  if (!needOnline()) return null;
+  try { const r = await adminCall('save', { table, rec }, msg || 'Saved.'); return r.rec; } catch (e) { return null; }
+}
+async function removeRec(table, id, what) {
+  if (!needOnline()) return false;
+  if (!(await confirmBox('Remove <b>' + esc(what) + '</b>? It disappears from the app; its history stays in the sheet.', 'Remove', true))) return false;
+  try { await adminCall('remove', { table, id }, 'Removed.'); return true; } catch (e) { return false; }
+}
+async function bulkPrompt(title, help, table, parentField, parentId, extra) {
+  if (!needOnline()) return;
+  const v = await formModal({ title, submit: 'Add all', fields: [{ name: 'lines', label: 'One per line', type: 'textarea', rows: 8, help }].concat(extra ? extra.fields : []) });
+  if (!v) return;
+  const lines = v.lines.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  if (!lines.length) return;
+  try { const r = await adminCall('bulkAdd', Object.assign({ table, parentField, parentId, lines }, extra ? { compartmentId: v.compartmentId } : {})); toast('Added ' + r.added + '.'); } catch (e) { return; }
+  render();
+}
+
+/* =====================================================================
+ *  Admin home
+ * ===================================================================== */
+route(/^admin$/, () => {
+  if (!adminGuard()) return;
+  const ags = st().agencies;
+  setPage('Admin', '<div class="section-title">Group gear <button class="btn small" id="addAg">+ Agency</button></div><div class="list">' +
+    ags.map(a => '<a class="li" href="#/admin/agency/' + a.AgencyID + '"><div class="grow"><div class="t">' + esc(a.Name) + '</div><div class="s">' + plural(st().vehicles.filter(v => v.AgencyID === a.AgencyID).length, 'vehicle') + '</div></div><span class="chev">›</span></a>').join('') +
+    (ags.length ? '' : '<div class="empty">Add your agency first (e.g. LFD, TCSO, or Dive Team), then its vehicles.</div>') + '</div>' +
+    '<div class="section-title">Team</div><div class="list">' +
+    '<a class="li" href="#/admin/gearlist"><div class="grow"><div class="t">Personal gear list</div><div class="s">Categories and items every member gets</div></div><span class="chev">›</span></a>' +
+    '<a class="li" href="#/admin/catalog"><div class="grow"><div class="t">Brands &amp; items</div><div class="s">Fix typos, merge or remove brands and models</div></div><span class="chev">›</span></a>' +
+    '<a class="li" href="#/reports/completion"><div class="grow"><div class="t">Inventory completion &amp; assignments</div><div class="s">Who’s done, who isn’t; which categories each member has</div></div><span class="chev">›</span></a>' +
+    '<a class="li" href="#/admin/users"><div class="grow"><div class="t">Members</div><div class="s">Open a member’s gear, disable accounts, temporary passwords</div></div><span class="chev">›</span></a>' +
+    '<a class="li" href="#/admin/labels"><div class="grow"><div class="t">Print barcode labels</div><div class="s">QR labels for bags and ropes</div></div><span class="chev">›</span></a>' +
+    '<a class="li" href="#/admin/settings"><div class="grow"><div class="t">Settings</div><div class="s">Security code, alert emails, owners, rope types</div></div><span class="chev">›</span></a></div>', { back: '#/', refreshable: true });
+  $('#addAg').onclick = async () => {
+    const v = await formModal({ title: 'Add agency', submit: 'Add', fields: [{ name: 'Name', label: 'Agency name', required: true, placeholder: 'e.g. Lacey Fire (LFD)' }] });
+    if (v && await saveRec('Agencies', v, 'Agency added.')) render();
+  };
+});
+
+route(/^admin\/agency\/([^/]+)$/, async (id) => {
+  if (!adminGuard()) return;
+  const a = st().agencies.find(x => x.AgencyID === id);
+  if (!a) { location.hash = '#/admin'; return; }
+  const vs = st().vehicles.filter(v => v.AgencyID === id);
+  setPage(a.Name, '<div class="btns" style="margin-bottom:12px"><button class="btn" id="renAg">Rename</button><button class="btn danger" id="rmAg">Remove agency</button></div>' +
+    '<div class="section-title">Vehicles &amp; storage locations <button class="btn small" id="addVeh">+ Vehicle</button></div><div class="list">' +
+    vs.map(v => '<div class="li static"><a class="grow" style="text-decoration:none;color:inherit" href="#/admin/vehicle/' + v.VehicleID + '"><div class="t">' + esc(v.Name) + '</div><div class="s">' + plural(vehBags(v.VehicleID).length, 'bag') + ' · ' + plural(vehComps(v.VehicleID).length, 'compartment') + '</div></a>' + orderBtns('Vehicles', v.VehicleID) + '</div>').join('') +
+    (vs.length ? '' : '<div class="empty">No vehicles yet. A dive locker or trailer can be added as a “vehicle” too.</div>') + '</div>' +
+    '<div class="card small" id="alertWho">Checking who gets alert emails…</div>', { back: '#/admin' });
+  wireOrder({ Vehicles: () => vs.map(v => v.VehicleID) });
+  $('#renAg').onclick = async () => { const v = await formModal({ title: 'Rename agency', values: a, fields: [{ name: 'Name', label: 'Name', required: true }] }); if (v && await saveRec('Agencies', { AgencyID: id, Name: v.Name })) render(); };
+  $('#rmAg').onclick = async () => { if (await removeRec('Agencies', id, a.Name)) location.hash = '#/admin'; };
+  $('#addVeh').onclick = async () => {
+    const v = await formModal({ title: 'Add vehicle', submit: 'Add', fields: [{ name: 'Name', label: 'Vehicle or location name', required: true, placeholder: 'e.g. Dive 31, Dive trailer, Dive locker' }, { name: 'Notes', label: 'Notes', type: 'textarea', rows: 2 }] });
+    if (v) { const r = await saveRec('Vehicles', Object.assign({ AgencyID: id }, v), 'Vehicle added.'); if (r) location.hash = '#/admin/vehicle/' + r.VehicleID; }
+  };
+  try {
+    const r = await api('adminSettings');
+    const leads = r.admins.filter(x => x.role === 'Lead' && (String(x.agency).toLowerCase() === a.Name.toLowerCase() || String(x.agency).toLowerCase() === 'all'));
+    const box = $('#alertWho'); if (!box) return;
+    box.innerHTML = '<b>Alert emails for ' + esc(a.Name) + '</b> go to the inspector and ' + (leads.length ? leads.map(l => esc(l.name || l.email) + ' (' + esc(l.email) + ')').join(', ') :
+      '<b>all admins</b> — no Lead is set for this agency. Add a row in the sheet’s Admins tab with Role = Lead and Agency = “' + esc(a.Name) + '”.');
+  } catch (e) { const box = $('#alertWho'); if (box) box.remove(); }
+});
+
+route(/^admin\/vehicle\/([^/]+)$/, (id) => {
+  if (!adminGuard()) return;
+  const v = st().vehicles.find(x => x.VehicleID === id);
+  if (!v) { location.hash = '#/admin'; return; }
+  const comps = vehComps(id), bags = vehBags(id), large = st().large.filter(l => l.VehicleID === id);
+  const compName = cid => (comps.find(c => c.CompartmentID === cid) || {}).Name || '<i>no compartment</i>';
+  setPage(v.Name, '<div class="btns" style="margin-bottom:12px"><button class="btn" id="editVeh">Edit / move</button><a class="btn" href="#/admin/labels?scope=vehicle&id=' + id + '">Print labels</a><button class="btn danger" id="rmVeh">Remove</button></div>' +
+    '<div class="section-title">Compartments (walk-around order) <span><button class="btn small" id="bulkComp">Bulk add</button> <button class="btn small" id="addComp">+ Add</button></span></div><div class="list">' +
+    comps.map(c => '<div class="li static"><button class="linkbtn grow" style="text-align:left;color:inherit" data-comp="' + c.CompartmentID + '"><div class="t">' + esc(c.Name) + '</div><div class="s">' + plural(bags.filter(b => b.CompartmentID === c.CompartmentID).length, 'bag') + ' · ' + plural(large.filter(l => l.CompartmentID === c.CompartmentID).length, 'large item') + '</div></button>' + orderBtns('Compartments', c.CompartmentID) + '</div>').join('') +
+    (comps.length ? '' : '<div class="empty">No compartments. Bulk add them in the order you walk around the rig (D1, D2, Rear, P1…).</div>') + '</div>' +
+    '<div class="section-title">Bags <button class="btn small" id="addBag">+ Bag</button></div><div class="list">' +
+    bags.map(b => '<a class="li" href="#/admin/bag/' + b.BagID + '"><div class="grow"><div class="t">' + esc(b.Name) + '</div><div class="s">' + compName(b.CompartmentID) + ' · ' + plural(st().items.filter(i => i.BagID === b.BagID).length, 'item') + ' · ' + plural(st().ropes.filter(r => r.BagID === b.BagID).length, 'rope') + '</div></div><span class="chev">›</span></a>').join('') +
+    (bags.length ? '' : '<div class="empty">No bags yet.</div>') + '</div>' +
+    '<div class="section-title">Large equipment (not in a bag) <span><button class="btn small" id="bulkLarge">Bulk add</button> <button class="btn small" id="addLarge">+ Add</button></span></div><div class="list">' +
+    large.map(l => '<button class="li" data-large="' + l.EquipID + '"><div class="grow"><div class="t">' + esc(l.Name) + (Number(l.Qty) > 1 ? ' <span class="qty">× ' + esc(l.Qty) + '</span>' : '') + '</div><div class="s">' + compName(l.CompartmentID) + '</div></div><span class="chev">›</span></button>').join('') +
+    (large.length ? '' : '<div class="empty">Tanks, Stokes basket, boat motor, tripod… anything stored loose on the rig.</div>') + '</div>', { back: '#/admin/agency/' + v.AgencyID });
+
+  wireOrder({ Compartments: () => comps.map(c => c.CompartmentID) });
+  $('#editVeh').onclick = async () => {
+    const r = await formModal({ title: 'Edit vehicle', values: v, fields: [{ name: 'Name', label: 'Name', required: true }, { name: 'AgencyID', label: 'Agency', type: 'select', options: agencyOpts() }, { name: 'Notes', label: 'Notes', type: 'textarea', rows: 2 }] });
+    if (r && await saveRec('Vehicles', Object.assign({ VehicleID: id }, r))) render();
+  };
+  $('#rmVeh').onclick = async () => { if (await removeRec('Vehicles', id, v.Name)) location.hash = '#/admin/agency/' + v.AgencyID; };
+  $('#addComp').onclick = async () => { const r = await formModal({ title: 'Add compartment', submit: 'Add', fields: [{ name: 'Name', label: 'Compartment', required: true, placeholder: 'e.g. D1, Rear bay, Roof box' }] }); if (r && await saveRec('Compartments', { VehicleID: id, Name: r.Name })) render(); };
+  $('#bulkComp').onclick = () => bulkPrompt('Add compartments', 'In walk-around order, e.g.<br>D1<br>D2<br>Rear bay', 'Compartments', 'VehicleID', id);
+  onClick('[data-comp]', async (e, b) => {
+    const c = comps.find(x => x.CompartmentID === b.dataset.comp);
+    const r = await formModal({ title: 'Compartment', values: c, fields: [{ name: 'Name', label: 'Name', required: true }], actions: [{ label: 'Remove compartment', value: 'remove', danger: true }] });
+    if (!r) return;
+    if (r._action === 'remove') { if (await removeRec('Compartments', c.CompartmentID, c.Name)) render(); return; }
+    if (await saveRec('Compartments', { CompartmentID: c.CompartmentID, Name: r.Name })) render();
+  });
+  $('#addBag').onclick = async () => {
+    const r = await formModal({ title: 'Add bag', submit: 'Add', fields: [{ name: 'Name', label: 'Bag name', required: true, placeholder: 'e.g. Dive bag 1, Rope bag A' }, { name: 'CompartmentID', label: 'Compartment', type: 'select', options: compOpts(id) }] });
+    if (r) { const rec = await saveRec('Bags', Object.assign({ VehicleID: id }, r), 'Bag added.'); if (rec) location.hash = '#/admin/bag/' + rec.BagID; }
+  };
+  const largeFields = [{ name: 'Name', label: 'Item', required: true }, { name: 'Qty', label: 'Quantity', type: 'number', min: 1, inputmode: 'numeric' }, { name: 'CompartmentID', label: 'Compartment', type: 'select', options: compOpts(id) }, { name: 'Notes', label: 'Notes', type: 'textarea', rows: 2 }];
+  $('#addLarge').onclick = async () => { const r = await formModal({ title: 'Add large equipment', submit: 'Add', fields: largeFields, values: { Qty: 1 } }); if (r && await saveRec('LargeEquipment', Object.assign({ VehicleID: id }, r))) render(); };
+  $('#bulkLarge').onclick = () => bulkPrompt('Add large equipment', 'One per line as <b>Name, qty</b> (qty optional), e.g.<br>SCBA bottle, 4<br>Stokes basket', 'LargeEquipment', 'VehicleID', id,
+    { fields: [{ name: 'compartmentId', label: 'Put them in compartment', type: 'select', options: compOpts(id) }] });
+  onClick('[data-large]', async (e, b) => {
+    const l = large.find(x => x.EquipID === b.dataset.large);
+    const r = await formModal({ title: 'Large equipment', values: l, fields: largeFields.concat([{ name: 'VehicleID', label: 'Vehicle', type: 'select', options: vehicleOpts() }]), actions: [{ label: 'Remove', value: 'remove', danger: true }] });
+    if (!r) return;
+    if (r._action === 'remove') { if (await removeRec('LargeEquipment', l.EquipID, l.Name)) render(); return; }
+    if (r.VehicleID !== id) delete r.CompartmentID;
+    if (await saveRec('LargeEquipment', Object.assign({ EquipID: l.EquipID }, r))) render();
+  });
+});
+
+const ropeStatusOpts = ['In Service', 'Damaged - Review', 'Out of Service'];
+function ropeFields() {
+  const types = settings().ropeTypes || [];
+  return [{ name: 'Name', label: 'Rope name', required: true, placeholder: 'e.g. 150 ft red' }, { name: 'Type', label: 'Type', type: 'select', options: [['', '— choose —']].concat(types.map(t => [t, t])) },
+    { name: 'Length', label: 'Length (ft)', inputmode: 'numeric' }, { name: 'Color', label: 'Color' }, { name: 'Serial', label: 'Serial / lot number' }, { name: 'Manufacturer', label: 'Manufacturer' },
+    { name: 'InServiceDate', label: 'Date placed in service', type: 'date', help: 'Usage history in reports starts from this date.' }, { name: 'Notes', label: 'Notes', type: 'textarea', rows: 2 }];
+}
+
+route(/^admin\/bag\/([^/]+)$/, (id) => {
+  if (!adminGuard()) return;
+  const b = st().bags.find(x => x.BagID === id);
+  if (!b) { location.hash = '#/admin'; return; }
+  const v = st().vehicles.find(x => x.VehicleID === b.VehicleID) || {};
+  const items = st().items.filter(i => i.BagID === id), ropes = st().ropes.filter(r => r.BagID === id);
+  setPage(b.Name, '<div class="small muted" style="margin:-4px 2px 10px">' + esc(v.Name || '') + ' · label code <b>' + esc(b.Code) + '</b></div>' +
+    '<div class="btns" style="margin-bottom:12px"><button class="btn" id="editBag">Edit / move</button><a class="btn" href="#/admin/labels?scope=bag&id=' + id + '">Print labels</a><button class="btn danger" id="rmBag">Remove</button></div>' +
+    '<div class="section-title">Equipment <span><button class="btn small" id="bulkItem">Bulk add</button> <button class="btn small" id="addItem">+ Add</button></span></div><div class="list">' +
+    items.map(i => '<div class="li static"><button class="linkbtn grow" style="text-align:left;color:inherit" data-item="' + i.ItemID + '"><div class="t">' + esc(i.Name) + (Number(i.Qty) > 1 ? ' <span class="qty">× ' + esc(i.Qty) + '</span>' : '') + '</div></button>' + orderBtns('Items', i.ItemID) + '</div>').join('') +
+    (items.length ? '' : '<div class="empty">No equipment yet. Bulk add: one per line, <b>Name, qty</b>.</div>') + '</div>' +
+    '<div class="section-title">Ropes <button class="btn small" id="addRope">+ Rope</button></div><div class="list">' +
+    ropes.map(r => '<button class="li" data-rope="' + r.RopeID + '"><div class="grow"><div class="t">🪢 ' + esc(r.Name) + '</div><div class="s">' + [r.Type, r.Length && r.Length + ' ft', r.Serial && 'SN ' + r.Serial, r.InServiceDate && 'in service ' + fmtDate(r.InServiceDate), r.Code].filter(Boolean).map(esc).join(' · ') + '</div>' +
+      (r.DamageNotes && r.Status !== 'In Service' ? '<div class="damage-note">' + esc(r.DamageNotes) + '</div>' : '') + '</div>' + chip(r.Status === 'In Service' ? 'Good' : r.Status) + '<span class="chev">›</span></button>').join('') +
+    (ropes.length ? '' : '<div class="empty">No ropes in this bag.</div>') + '</div>', { back: '#/admin/vehicle/' + b.VehicleID });
+
+  wireOrder({ Items: () => items.map(i => i.ItemID) });
+  $('#editBag').onclick = async () => {
+    let vid = b.VehicleID;
+    const r = await formModal({ title: 'Edit bag', values: b, fields: [{ name: 'Name', label: 'Name', required: true }, { name: 'VehicleID', label: 'Vehicle', type: 'select', options: vehicleOpts() }, { name: 'CompartmentID', label: 'Compartment', type: 'select', options: compOpts(vid) }, { name: 'Notes', label: 'Notes', type: 'textarea', rows: 2 }],
+      onOpen: form => { form.elements.VehicleID.onchange = e => { vid = e.target.value; form.elements.CompartmentID.innerHTML = compOpts(vid).map(o => '<option value="' + esc(o[0]) + '">' + esc(o[1]) + '</option>').join(''); }; } });
+    if (r && await saveRec('Bags', Object.assign({ BagID: id }, r))) render();
+  };
+  $('#rmBag').onclick = async () => { if (await removeRec('Bags', id, b.Name)) location.hash = '#/admin/vehicle/' + b.VehicleID; };
+  const itemFields = [{ name: 'Name', label: 'Item', required: true }, { name: 'Qty', label: 'Quantity', type: 'number', min: 1, inputmode: 'numeric' }];
+  $('#addItem').onclick = async () => { const r = await formModal({ title: 'Add equipment', submit: 'Add', fields: itemFields, values: { Qty: 1 } }); if (r && await saveRec('Items', Object.assign({ BagID: id }, r))) render(); };
+  $('#bulkItem').onclick = () => bulkPrompt('Add equipment', 'One per line as <b>Name, qty</b> (qty optional), e.g.<br>Dive light, 2<br>Line reel<br>Carabiner, 6', 'Items', 'BagID', id);
+  onClick('[data-item]', async (e, btn) => {
+    const i = items.find(x => x.ItemID === btn.dataset.item);
+    const r = await formModal({ title: 'Equipment', values: i, fields: itemFields.concat([{ name: 'BagID', label: 'Bag', type: 'select', options: st().bags.map(x => [x.BagID, x.Name + ' — ' + ((st().vehicles.find(vv => vv.VehicleID === x.VehicleID) || {}).Name || '')]) }]), actions: [{ label: 'Remove', value: 'remove', danger: true }] });
+    if (!r) return;
+    if (r._action === 'remove') { if (await removeRec('Items', i.ItemID, i.Name)) render(); return; }
+    if (await saveRec('Items', Object.assign({ ItemID: i.ItemID }, r))) render();
+  });
+  $('#addRope').onclick = async () => { const r = await formModal({ title: 'Add rope', submit: 'Add', fields: ropeFields(), values: { InServiceDate: todayISO() } }); if (r && await saveRec('Ropes', Object.assign({ BagID: id }, r), 'Rope added — print its label.')) render(); };
+  onClick('[data-rope]', async (e, btn) => {
+    const rp = ropes.find(x => x.RopeID === btn.dataset.rope);
+    const r = await formModal({ title: rp.Name, intro: 'Label code ' + esc(rp.Code) + (rp.DamageNotes ? '<div class="damage-note">' + esc(rp.DamageNotes) + '</div>' : ''), values: rp,
+      fields: ropeFields().concat([{ name: 'Status', label: 'Status', type: 'select', options: ropeStatusOpts, help: 'Set back to <b>In Service</b> after review to clear the damage note.' }]),
+      actions: [{ label: 'Replace rope', value: 'replace' }, { label: 'Retire', value: 'retire', danger: true }] });
+    if (!r) return;
+    if (r._action === 'retire') {
+      if (!needOnline()) return;
+      if (!(await confirmBox('Retire <b>' + esc(rp.Name) + '</b>? Its log stays in the RopeLog tab.', 'Retire', true))) return;
+      try { await adminCall('remove', { table: 'Ropes', id: rp.RopeID }, 'Rope retired.'); render(); } catch (err) { /* shown */ }
+      return;
+    }
+    if (r._action === 'replace') {
+      if (!needOnline()) return;
+      const nr = await formModal({ title: 'Replace ' + rp.Name, intro: 'The old rope is retired (its log is kept) and the new one starts a clean history. Print the new rope’s label.', submit: 'Replace', fields: ropeFields(),
+        values: { Name: rp.Name, Type: rp.Type, Length: rp.Length, Color: rp.Color, Manufacturer: rp.Manufacturer, InServiceDate: todayISO() } });
+      if (!nr) return;
+      try { await adminCall('ropeReplace', { ropeId: rp.RopeID, rope: nr }, 'Rope replaced — print its new label.'); render(); } catch (err) { /* shown */ }
+      return;
+    }
+    if (await saveRec('Ropes', Object.assign({ RopeID: rp.RopeID }, r))) render();
+  });
+});
+
+/* ---------- personal gear list (categories & default items) ---------- */
+function reqCheckboxes() {
+  return [{ type: 'html', html: '<div class="section-title" style="margin:14px 0 6px">Members must fill in</div>' }]
+    .concat(REQ_FIELDS.map(f => ({ name: 'req_' + f, label: REQ_LABEL[f] + (f === 'Model' ? ' (model — also requires Brand)' : f === 'Brand' ? ' (make)' : ''), type: 'checkbox' })));
+}
+function reqValues(required) { const o = {}; normReq(required).forEach(f => { o['req_' + f] = true; }); return o; }
+function reqFromForm(r) { const l = REQ_FIELDS.filter(f => r['req_' + f]); if (l.includes('Model') && !l.includes('Brand')) l.unshift('Brand'); return l.length ? l.join(', ') : 'None'; }
+
+route(/^admin\/gearlist$/, () => {
+  if (!adminGuard()) return;
+  const specs = S.boot.specialties || [], types = S.boot.gearTypes || [];
+  setPage('Personal gear list', '<p class="small muted" style="margin-top:0">Every member gets these items in their personal inventory. New items are added to everyone the next time their app syncs. Removing one here doesn’t delete what members already have. Tap an item to choose which details members must fill in for it.</p>' +
+    specs.map(s => {
+      const ts = types.filter(t => t.SpecialtyID === s.SpecialtyID);
+      return '<div class="section-title"><span>' + esc(s.Name) + '</span><span>' + orderBtns('Specialties', s.SpecialtyID) + ' <button class="btn small" data-editspec="' + s.SpecialtyID + '">Edit</button></span></div><div class="list">' +
+        ts.map(t => '<div class="li static"><button class="linkbtn grow" style="text-align:left;color:inherit" data-type="' + t.TypeID + '"><div class="t">' + esc(t.Name) + '</div><div class="s" style="font-weight:400">' + (normReq(t.Required).length ? 'Required: ' + esc(normReq(t.Required).map(f => REQ_LABEL[f]).join(', ')) : 'Nothing required') + '</div></button>' + orderBtns('GearTypes', t.TypeID) + '</div>').join('') +
+        '<div class="li static"><button class="btn small" data-addtype="' + s.SpecialtyID + '">+ Item</button><button class="btn small" data-bulktype="' + s.SpecialtyID + '">Bulk add</button></div></div>';
+    }).join('') + '<button class="btn block" id="addSpec" style="margin-top:12px">+ Add a gear category</button>', { back: '#/admin' });
+  const lists = { Specialties: () => specs.map(s => s.SpecialtyID) };
+  // Item order is per category: build the list from the clicked item's category.
+  const typeList = id => { const t = types.find(x => x.TypeID === id); return types.filter(x => x.SpecialtyID === t.SpecialtyID).map(x => x.TypeID); };
+  $$('[data-up],[data-down]').forEach(b => {
+    const [table, id] = (b.dataset.up || b.dataset.down).split('|');
+    b.onclick = async () => {
+      if (!needOnline()) return;
+      const ids = table === 'Specialties' ? lists.Specialties() : typeList(id);
+      const i = ids.indexOf(id), j = i + (b.dataset.up ? -1 : 1);
+      if (j < 0 || j >= ids.length) return;
+      [ids[i], ids[j]] = [ids[j], ids[i]];
+      try { await adminCall('reorder', { table, ids }); render(); } catch (e) { /* shown */ }
+    };
+  });
+  $('#addSpec').onclick = async () => { const r = await formModal({ title: 'Add gear category', submit: 'Add', fields: [{ name: 'Name', label: 'Category', required: true, placeholder: 'e.g. Ice Rescue Gear' }] }); if (r && await saveRec('Specialties', r)) render(); };
+  onClick('[data-editspec]', async (e, b) => {
+    const s = specs.find(x => x.SpecialtyID === b.dataset.editspec);
+    const r = await formModal({ title: 'Gear category', values: s, fields: [{ name: 'Name', label: 'Name', required: true }], actions: [{ label: 'Remove category', value: 'remove', danger: true }] });
+    if (!r) return;
+    if (r._action === 'remove') { if (await removeRec('Specialties', s.SpecialtyID, s.Name)) render(); return; }
+    if (await saveRec('Specialties', { SpecialtyID: s.SpecialtyID, Name: r.Name })) render();
+  });
+  onClick('[data-addtype]', async (e, b) => {
+    const r = await formModal({ title: 'Add item', submit: 'Add', values: reqValues('Brand'), fields: [{ name: 'Name', label: 'Item', required: true }].concat(reqCheckboxes()) });
+    if (r && await saveRec('GearTypes', { SpecialtyID: b.dataset.addtype, Name: r.Name, Required: reqFromForm(r) })) render();
+  });
+  onClick('[data-bulktype]', (e, b) => bulkPrompt('Add items', 'One item per line. Each starts with only Brand required — tap an item afterward to change that.', 'GearTypes', 'SpecialtyID', b.dataset.bulktype));
+  onClick('[data-type]', async (e, b) => {
+    const t = types.find(x => x.TypeID === b.dataset.type);
+    const r = await formModal({ title: t.Name, values: Object.assign({ Name: t.Name }, reqValues(t.Required)),
+      intro: 'Renaming only changes the name for members who get it from now on. Required details apply to every member’s ' + esc(t.Name) + ' right away.',
+      fields: [{ name: 'Name', label: 'Name', required: true }].concat(reqCheckboxes()), actions: [{ label: 'Remove from list', value: 'remove', danger: true }] });
+    if (!r) return;
+    if (r._action === 'remove') { if (await removeRec('GearTypes', t.TypeID, t.Name)) render(); return; }
+    if (await saveRec('GearTypes', { TypeID: t.TypeID, Name: r.Name, Required: reqFromForm(r) })) render();
+  });
+});
+
+/* ---------- brands & items ---------- */
+route(/^admin\/catalog$/, () => {
+  if (!adminGuard()) return;
+  const brands = brandList();
+  let filter = '';
+  const draw = () => {
+    const f = filter.toLowerCase();
+    const shown = brands.filter(b => !f || b.toLowerCase().includes(f) || catalog().some(c => lcs(c.brand) === lcs(b) && c.item.toLowerCase().includes(f)));
+    $('#catList').innerHTML = shown.map(b => {
+      const items = catalog().filter(c => lcs(c.brand) === lcs(b) && c.item).sort((x, y) => x.item.localeCompare(y.item));
+      return '<div class="section-title"><span>' + esc(b) + '</span><span><button class="btn small" data-addi="' + esc(b) + '">+ Item</button> <button class="btn small" data-brand="' + esc(b) + '">Edit</button></span></div><div class="list">' +
+        items.map(c => '<button class="li" data-cid="' + esc(c.id || '') + '"><div class="grow"><div class="t">' + esc(c.item) + '</div><div class="s">' + (c.gearType ? 'For: ' + esc(c.gearType) : 'Any gear') + '</div></div><span class="chev">›</span></button>').join('') +
+        (items.length ? '' : '<div class="empty">No items yet.</div>') + '</div>';
+    }).join('') || '<div class="empty card">No brands yet. They’re added as members fill in their gear, or here.</div>';
+    const call = async (data, msg) => { if (!needOnline()) return; try { await adminCall('catalogEdit', data, msg); render(); } catch (e) { /* shown */ } };
+    onClick('[data-brand]', async (e, btn) => {
+      const b = btn.dataset.brand;
+      const r = await formModal({ title: 'Brand', intro: 'Renaming also updates every member’s gear that uses this brand. Rename to an existing brand to merge them.', values: { to: b },
+        fields: [{ name: 'to', label: 'Brand name', required: true }], actions: [{ label: 'Remove brand from list', value: 'remove', danger: true }] });
+      if (!r) return;
+      if (r._action === 'remove') { if (await confirmBox('Remove <b>' + esc(b) + '</b> and its items from the pick list? Gear already recorded keeps it.', 'Remove', true)) call({ op: 'removeBrand', brand: b }, 'Removed.'); return; }
+      if (r.to !== b) call({ op: 'renameBrand', from: b, to: r.to }, 'Brand renamed.');
+    });
+    onClick('[data-addi]', async (e, btn) => {
+      const r = await formModal({ title: 'Add item to ' + btn.dataset.addi, submit: 'Add', fields: [{ name: 'item', label: 'Item / model', required: true }, { name: 'gearType', label: 'For which gear (optional)', placeholder: 'e.g. Fins, BCD, Dive Mask', help: 'When set, it’s offered first for that kind of gear.' }] });
+      if (r) call({ op: 'add', brand: btn.dataset.addi, item: r.item, gearType: r.gearType }, 'Item added.');
+    });
+    onClick('[data-cid]', async (e, btn) => {
+      const c = catalog().find(x => x.id === btn.dataset.cid); if (!c) return;
+      const r = await formModal({ title: c.brand + ' — ' + c.item, intro: 'Renaming also updates every member’s gear that uses this item.', values: { to: c.item, gearType: c.gearType },
+        fields: [{ name: 'to', label: 'Item / model', required: true }, { name: 'gearType', label: 'For which gear (optional)' }], actions: [{ label: 'Remove from list', value: 'remove', danger: true }] });
+      if (!r) return;
+      if (r._action === 'remove') { call({ op: 'removeItem', id: c.id }, 'Removed.'); return; }
+      call({ op: 'renameItem', id: c.id, to: r.to, gearType: r.gearType }, 'Saved.');
+    });
+  };
+  setPage('Brands & items', '<p class="small muted" style="margin-top:0">This is the shared pick list members choose from on each gear item. New brands and items are added automatically when members save them.</p>' +
+    '<div class="row" style="margin-bottom:10px"><input type="search" id="catSearch" placeholder="Search brands or items" class="grow"><button class="btn" id="addBrand">+ Brand</button></div><div id="catList"></div>', { back: '#/admin' });
+  $('#catSearch').oninput = e => { filter = e.target.value; draw(); };
+  $('#addBrand').onclick = async () => {
+    const r = await formModal({ title: 'Add brand', submit: 'Add', fields: [{ name: 'brand', label: 'Brand', required: true }] });
+    if (r && needOnline()) { try { await adminCall('catalogEdit', { op: 'add', brand: r.brand }, 'Brand added.'); render(); } catch (e) { /* shown */ } }
+  };
+  draw();
+});
+
+/* ---------- members ---------- */
+route(/^admin\/users$/, async () => {
+  if (!adminGuard()) return;
+  setPage('Members', '<div class="loading">Loading members…</div>', { back: '#/admin' });
+  let users;
+  try { users = (await api('users')).users; } catch (e) { setPage('Members', '<div class="err-msg">' + esc(e.message) + '</div>', { back: '#/admin' }); return; }
+  const draw = (filter = '') => {
+    const f = filter.toLowerCase();
+    const shown = users.filter(u => !f || (u.name + ' ' + u.email).toLowerCase().includes(f));
+    $('#ulist').innerHTML = shown.map(u => '<div class="li static"><div class="grow"><div class="t">' + esc(u.name) + (u.isAdmin ? ' <span class="chip">' + esc(u.role || 'Admin') + '</span>' : '') + (u.active ? '' : ' <span class="chip bad">Disabled</span>') + '</div><div class="s">' + esc(u.email) + (u.lastLogin ? ' · last sign-in ' + fmtDate(u.lastLogin) : '') + '</div></div>' +
+      '<a class="btn small" href="#/personal?m=' + encodeURIComponent(u.email) + '">Gear</a><button class="btn small" data-u="' + esc(u.email) + '">⋯</button></div>').join('') || '<div class="empty">No members.</div>';
+    onClick('[data-u]', async (e, b) => {
+      const u = users.find(x => x.email === b.dataset.u);
+      const r = await formModal({ title: u.name, intro: esc(u.email) + '<br>Admins and Leads are set in the sheet’s <b>Admins</b> tab.', values: { first: u.first, last: u.last, active: u.active },
+        fields: [{ name: 'first', label: 'First name', required: true }, { name: 'last', label: 'Last name', required: true }, { name: 'active', label: 'Account active (can sign in)', type: 'checkbox' }],
+        actions: [{ label: 'Set temporary password', value: 'pw' }] });
+      if (!r || !needOnline()) return;
+      if (r._action === 'pw') {
+        const p = await formModal({ title: 'Temporary password for ' + u.name, intro: 'They sign in with it, then must choose their own.', submit: 'Set password', fields: [{ name: 'password', label: 'Temporary password (6+ characters)', required: true, autocomplete: 'off' }] });
+        if (p) { try { await api('tempPassword', { email: u.email, password: p.password }); toast('Temporary password set. Tell ' + u.first + ' in person or by phone.'); } catch (err) { toast(err.message, 'bad'); } }
+        return;
+      }
+      try { await api('userUpdate', { email: u.email, first: r.first, last: r.last, active: r.active }); Object.assign(u, { first: r.first, last: r.last, name: r.first + ' ' + r.last, active: r.active }); toast('Saved.'); draw($('#usearch').value); } catch (err) { toast(err.message, 'bad'); }
+    });
+  };
+  setPage('Members', '<input type="search" id="usearch" placeholder="Search name or email" style="margin-bottom:10px"><div class="list" id="ulist"></div><p class="small muted">' + plural(users.filter(u => u.active).length, 'active member') + '. New members create their own account with the security code (Admin → Settings).</p>', { back: '#/admin' });
+  $('#usearch').oninput = e => draw(e.target.value);
+  draw();
+});
+
+/* ---------- settings ---------- */
+route(/^admin\/settings$/, async () => {
+  if (!adminGuard()) return;
+  setPage('Settings', '<div class="loading">Loading…</div>', { back: '#/admin' });
+  let r;
+  try { r = await api('adminSettings'); } catch (e) { setPage('Settings', '<div class="err-msg">' + esc(e.message) + '</div>', { back: '#/admin' }); return; }
+  const s = r.settings;
+  setPage('Settings', '<form class="card" id="setForm"><div class="err-msg" hidden></div>' +
+    '<label class="f"><span>App name</span><input name="APP_NAME" type="text" value="' + esc(s.APP_NAME) + '"></label>' +
+    '<label class="f"><span>Security code for new accounts</span><input name="SIGNUP_CODE" type="text" value="' + esc(s.SIGNUP_CODE) + '" autocomplete="off"><div class="help">Changing it doesn’t affect existing accounts.</div></label>' +
+    '<label class="f"><span>Alert emails</span><select name="ALERTS_ON"><option value="Yes"' + (s.ALERTS_ON !== 'No' ? ' selected' : '') + '>On — email when anything is missing or damaged</option><option value="No"' + (s.ALERTS_ON === 'No' ? ' selected' : '') + '>Off</option></select></label>' +
+    '<label class="f"><span>Personal gear owners</span><input name="OWNERS" type="text" value="' + esc(s.OWNERS) + '"><div class="help">Comma separated. Leads whose Agency in the Admins tab matches an owner (or “All”) get personal-gear alerts for that owner’s gear.</div></label>' +
+    '<label class="f"><span>Rope types</span><input name="ROPE_TYPES" type="text" value="' + esc(s.ROPE_TYPES) + '"></label>' +
+    '<label class="f"><span>Rope “type of use” choices</span><input name="USE_TYPES" type="text" value="' + esc(s.USE_TYPES) + '"></label>' +
+    '<button class="btn primary block">Save settings</button></form>' +
+    '<div class="card"><h2>Alert emails</h2><div class="small">' + r.admins.map(a => '<div>' + esc(a.name || a.email) + ' — ' + esc(a.role || 'Admin') + (a.agency ? ' · ' + esc(a.agency) : '') + '</div>').join('') + '</div>' +
+    '<p class="small muted">Leads get alerts for their agency (group gear) or owner (personal gear); “All” gets everything. If no Lead matches, every admin gets it. Edit Role / Agency in the sheet’s Admins tab.' + (r.quota !== null ? ' Emails left today: ' + r.quota + '.' : '') + '</p>' +
+    '<button class="btn block" id="testMail">Send me a test alert</button></div>', { back: '#/admin' });
+  $('#setForm').onsubmit = async e => {
+    e.preventDefault();
+    if (!needOnline()) return;
+    const d = Object.fromEntries(new FormData(e.target).entries());
+    try { await adminCall('saveSettings', { settings: d }, 'Settings saved.'); render(); } catch (err) { const m = $('.err-msg', e.target); m.hidden = false; m.textContent = err.message; }
+  };
+  $('#testMail').onclick = async () => { try { const x = await api('testEmail'); toast('Test email sent to ' + x.sentTo + '.'); } catch (err) { toast(err.message, 'bad'); } };
+});
+
+/* ---------- labels ---------- */
+route(/^admin\/labels$/, (q) => {
+  if (!adminGuard()) return;
+  const opt = { scope: q.scope || 'vehicle', id: q.id || '', bags: q.bags !== '0', ropes: q.ropes !== '0', size: q.size || 's2' };
+  const base = appBase();
+  const draw = () => {
+    const ids = opt.scope === 'agency' ? agencyOpts() : opt.scope === 'vehicle' ? vehicleOpts() : st().bags.map(b => [b.BagID, b.Name + ' — ' + ((st().vehicles.find(v => v.VehicleID === b.VehicleID) || {}).Name || '')]);
+    if (!ids.some(x => x[0] === opt.id)) opt.id = ids.length ? ids[0][0] : '';
+    let bags = [];
+    if (opt.scope === 'agency') { const vs = st().vehicles.filter(v => v.AgencyID === opt.id).map(v => v.VehicleID); bags = st().bags.filter(b => vs.includes(b.VehicleID)); }
+    else if (opt.scope === 'vehicle') bags = vehBags(opt.id);
+    else bags = st().bags.filter(b => b.BagID === opt.id);
+    const vname = vid => (st().vehicles.find(v => v.VehicleID === vid) || {}).Name || '';
+    const labels = [];
+    bags.forEach(b => {
+      if (opt.bags) labels.push({ code: b.Code, t: '🎒 ' + b.Name, v: vname(b.VehicleID) });
+      if (opt.ropes) st().ropes.filter(r => r.BagID === b.BagID).forEach(r => labels.push({ code: r.Code, t: 'Rope: ' + r.Name, v: b.Name + ' · ' + vname(b.VehicleID) }));
+    });
+    const local = /^(localhost|127\.|192\.168\.|10\.)/.test(location.hostname) || location.protocol === 'file:';
+    setPage('Print labels', '<div class="card noprint"><div class="row wrap">' +
+      '<label class="f grow"><span>Labels for</span><select id="lScope"><option value="agency">Agency</option><option value="vehicle">Vehicle</option><option value="bag">One bag</option></select></label>' +
+      '<label class="f grow"><span>Which</span><select id="lId">' + ids.map(o => '<option value="' + esc(o[0]) + '"' + (o[0] === opt.id ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select></label></div>' +
+      '<div class="row wrap"><label class="row"><input type="checkbox" id="lBags"' + (opt.bags ? ' checked' : '') + '> Bag labels</label><label class="row"><input type="checkbox" id="lRopes"' + (opt.ropes ? ' checked' : '') + '> Rope labels</label>' +
+      '<label class="f grow" style="margin:0"><span>Size</span><select id="lSize"><option value="s125">1¼ in square</option><option value="s2">2 in square</option><option value="s3">3 × 1½ in</option></select></label></div>' +
+      (local ? '<div class="err-msg" style="margin-top:10px">You’re on a test copy (' + esc(location.host) + '). Print from the real hosted app so the codes contain its address.</div>' : '') +
+      '<button class="btn primary block" id="lPrint" style="margin-top:10px"' + (labels.length ? '' : ' disabled') + '>Print ' + plural(labels.length, 'label') + '</button><div class="help center">Print at 100% scale (no “fit to page”). Weatherproof label stock or lamination recommended.</div></div>' +
+      '<div class="labels">' + labels.map(l => '<div class="label ' + opt.size + '">' + qrSvg(base + '#/scan/' + l.code, 3, 1) + '<div class="lt"><div>' + esc(l.t) + '</div><div class="veh">' + esc(l.v) + '</div><div class="code">' + esc(l.code) + '</div></div></div>').join('') + '</div>' +
+      (labels.length ? '' : '<div class="empty card">Nothing to print for this choice.</div>'), { back: '#/admin', noVersion: true });
+    $('#lScope').value = opt.scope; $('#lSize').value = opt.size;
+    $('#lScope').onchange = e => { opt.scope = e.target.value; opt.id = ''; draw(); };
+    $('#lId').onchange = e => { opt.id = e.target.value; draw(); };
+    $('#lBags').onchange = e => { opt.bags = e.target.checked; draw(); };
+    $('#lRopes').onchange = e => { opt.ropes = e.target.checked; draw(); };
+    $('#lSize').onchange = e => { opt.size = e.target.value; draw(); };
+    $('#lPrint').onclick = () => window.print();
+  };
+  draw();
+});
+
+/* =====================================================================
+ *  Reports
+ * ===================================================================== */
+route(/^reports$/, () => {
+  if (!adminGuard()) return;
+  setPage('Reports', '<div class="list">' +
+    '<a class="li" href="#/reports/attention"><div class="grow"><div class="t">⚠ Needs attention</div><div class="s">Deficient bags and rigs, damaged ropes, missing or damaged personal gear</div></div><span class="chev">›</span></a>' +
+    '<a class="li" href="#/reports/build"><div class="grow"><div class="t">Build report</div><div class="s">Agency, vehicle or bag — print or save as PDF</div></div><span class="chev">›</span></a>' +
+    '<a class="li" href="#/reports/personal"><div class="grow"><div class="t">Personal gear report</div><div class="s">Every member’s items with size, serial #, issue date, owner — CSV or PDF</div></div><span class="chev">›</span></a>' +
+    '<a class="li" href="#/reports/completion"><div class="grow"><div class="t">✅ Inventory completion</div><div class="s">Who has completed their personal gear inventory, by category · email PDF records</div></div><span class="chev">›</span></a>' +
+    '<a class="li" href="#/reports/history"><div class="grow"><div class="t">Inventory history</div><div class="s">Every completed check, newest first</div></div><span class="chev">›</span></a></div>' +
+    '<p class="small muted">Reports need a connection. Full history is also in the sheet’s Inventories, InventoryItems and RopeLog tabs.</p>', { back: '#/' });
+});
+
+function probList(ps, withComp) {
+  return '<ul style="margin:4px 0 0;padding-left:18px">' + ps.map(p => '<li><b>' + esc(p.name) + '</b>' + (withComp && p.compartment ? ' <span class="muted">(' + esc(p.compartment) + ')</span>' : '') + ': ' + esc(p.status) + (p.note ? ' — ' + esc(p.note) : '') + '</li>').join('') + '</ul>';
+}
+
+route(/^reports\/attention$/, async () => {
+  if (!adminGuard()) return;
+  setPage('Needs attention', '<div class="loading">Loading…</div>', { back: '#/reports' });
+  let r; try { r = await api('attention'); } catch (e) { setPage('Needs attention', '<div class="err-msg">' + esc(e.message) + '</div>', { back: '#/reports' }); return; }
+  const sec = (t, n, body) => '<div class="section-title">' + t + ' <span class="chip' + (n ? ' bad' : ' good') + '">' + n + '</span></div>' + (n ? body : '<div class="card small muted">Nothing here.</div>');
+  setPage('Needs attention', '<div class="btns noprint" style="margin-bottom:6px"><button class="btn" onclick="window.print()">Print / Save PDF</button></div>' +
+    sec('Damaged ropes — review', r.ropes.length, '<div class="list">' + r.ropes.map(x => '<a class="li" href="#/admin/bag/' + x.bagId + '"><div class="grow"><div class="t">🪢 ' + esc(x.name) + '</div><div class="s">' + esc(x.bag) + '</div><div class="damage-note">' + esc(x.notes) + '</div></div><span class="chev">›</span></a>').join('') + '</div>') +
+    sec('Deficient bags', r.bags.length, r.bags.map(x => '<div class="card"><b>' + esc(x.name) + '</b> <span class="muted small">' + esc(x.vehicle) + ' · ' + fmtDT(x.at) + ' · ' + esc(x.by) + '</span>' + probList(x.problems) + '</div>').join('')) +
+    sec('Full rig checks with problems', r.rigs.length, r.rigs.map(x => '<div class="card"><b>' + esc(x.name) + '</b> <span class="muted small">' + fmtDT(x.at) + ' · ' + esc(x.by) + '</span>' + probList(x.problems, true) + '</div>').join('')) +
+    sec('Personal gear missing or damaged', r.personal.length, '<div class="list">' + r.personal.map(x => '<a class="li" href="#/item/' + x.id + '?m=' + encodeURIComponent(x.email) + '"><div class="grow"><div class="t">' + esc(x.member) + ' — ' + esc(x.name) + '</div><div class="s">' + esc(x.specialty) + [[x.brand, x.model].filter(Boolean).join(' '), x.size && 'Size ' + x.size, x.serial && 'SN ' + x.serial, x.owner].filter(Boolean).map(s => ' · ' + esc(s)).join('') + ' · ' + fmtDate(x.at) + '</div>' + (x.note ? '<div class="s">' + esc(x.note) + '</div>' : '') + '</div>' + chip(x.status) + '</a>').join('') + '</div>'),
+    { back: '#/reports' });
+});
+
+route(/^reports\/build$/, (q) => {
+  if (!adminGuard()) return;
+  const opt = { scope: q.scope || 'agency', id: q.id || '' };
+  const draw = () => {
+    const ids = opt.scope === 'agency' ? agencyOpts() : opt.scope === 'vehicle' ? vehicleOpts() : st().bags.map(b => [b.BagID, b.Name + ' — ' + ((st().vehicles.find(v => v.VehicleID === b.VehicleID) || {}).Name || '')]);
+    if (!ids.some(x => x[0] === opt.id)) opt.id = ids.length ? ids[0][0] : '';
+    setPage('Build report', '<div class="card noprint"><div class="seg" id="rScope" style="margin-bottom:10px"><button data-s="agency">Agency</button><button data-s="vehicle">Vehicle</button><button data-s="bag">Bag</button></div>' +
+      '<select id="rId">' + ids.map(o => '<option value="' + esc(o[0]) + '"' + (o[0] === opt.id ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select>' +
+      '<button class="btn primary block" id="rGo" style="margin-top:10px"' + (ids.length ? '' : ' disabled') + '>Generate</button></div><div id="rOut"></div>', { back: '#/reports', noVersion: true });
+    $$('#rScope button').forEach(b => { b.classList.toggle('on', b.dataset.s === opt.scope); b.onclick = () => { opt.scope = b.dataset.s; opt.id = ''; draw(); }; });
+    $('#rId').onchange = e => { opt.id = e.target.value; };
+    $('#rGo').onclick = async () => {
+      const out = $('#rOut'); out.innerHTML = '<div class="loading">Building report…</div>';
+      try { const r = await api('report', { scope: opt.scope, id: opt.id }); out.innerHTML = reportHtml(r.report); onClick('#rPrint', () => window.print(), out); }
+      catch (e) { out.innerHTML = '<div class="err-msg">' + esc(e.message) + '</div>'; }
+    };
+  };
+  draw();
+});
+
+function reportHtml(rep) {
+  const s = rep.summary;
+  return '<div class="report"><div class="row"><h2 class="grow" style="margin:6px 0">' + esc(settings().appName) + ' — ' + esc(rep.title) + '</h2><button class="btn noprint" id="rPrint">Print / Save PDF</button></div>' +
+    '<div class="small muted">Generated ' + fmtDT(rep.generated) + '</div>' +
+    '<div class="stats" style="margin-top:10px"><div class="stat"><b>' + s.good + '</b><span>bags good</span></div><div class="stat"><b style="color:var(--bad)">' + s.deficient + '</b><span>deficient</span></div><div class="stat"><b>' + s.never + '</b><span>never checked</span></div><div class="stat"><b' + (s.ropesFlagged ? ' style="color:var(--warn)"' : '') + '>' + s.ropesFlagged + '</b><span>of ' + s.ropes + ' ropes flagged</span></div></div>' +
+    rep.vehicles.map(v => '<h2>' + esc(v.name) + '</h2>' +
+      (v.rig ? '<div class="card"><b>Latest full rig check:</b> ' + (v.rig.never ? 'none yet' : fmtDT(v.rig.at) + ' by ' + esc(v.rig.by) + (v.rig.problems.length ? probList(v.rig.problems, true) : ' — <span style="color:var(--good)">all present</span>')) + '</div>' : '') +
+      v.bags.map(b => '<div class="card"><div class="row"><div class="grow"><b>' + esc(b.name) + '</b> <span class="muted small">' + esc(b.compartment) + ' · ' + plural(b.itemCount, 'item') + '</span></div>' + chip(b.status) + '</div>' +
+        '<div class="small muted">' + (b.at ? 'Last inventory ' + fmtDT(b.at) + ' by ' + esc(b.by) : 'Never inventoried') + '</div>' +
+        (b.problems.length ? probList(b.problems) : '') + (b.notes ? '<div class="small" style="margin-top:4px"><b>Notes:</b> ' + esc(b.notes) + '</div>' : '') +
+        b.ropes.map(r => ropeReportHtml(r)).join('') + '</div>').join('') +
+      (v.bags.length ? '' : '<div class="card small muted">No bags.</div>')).join('') + '</div>';
+}
+
+function ropeReportHtml(r) {
+  return '<div class="hr"></div><div class="row"><div class="grow"><b>🪢 ' + esc(r.name) + '</b> <span class="small muted">' + [r.type, r.length && r.length + ' ft', r.color, r.serial && 'SN ' + r.serial, r.manufacturer].filter(Boolean).map(esc).join(' · ') + '</span></div>' + chip(r.status === 'In Service' ? 'Good' : r.status) + '</div>' +
+    '<dl class="kv small" style="margin-top:6px"><dt>In service</dt><dd>' + (r.inService ? fmtDate(r.inService) + (r.ageDays !== null ? ' (' + (r.ageDays >= 365 ? (r.ageDays / 365).toFixed(1) + ' yrs' : r.ageDays + ' days') + ')' : '') : '—') + '</dd>' +
+    '<dt>Uses</dt><dd>' + r.uses + (r.uses ? ' — ' + Object.keys(r.byType).map(k => esc(k) + ' ' + r.byType[k]).join(', ') : '') + '</dd>' +
+    '<dt>Inspections</dt><dd>' + r.inspections + (r.lastInspection ? ' · last ' + fmtDate(r.lastInspection) : '') + '</dd>' +
+    '<dt>Damage reports</dt><dd>' + (r.damage.length ? r.damage.map(d => fmtDate(d.at) + ' (' + esc(d.by) + '): ' + esc(d.desc)).join('<br>') : 'None') + '</dd></dl>' +
+    (r.log.length ? '<div class="tablewrap" style="margin-top:6px"><table class="t"><tr><th>Inspected</th><th>By</th><th>Used</th><th>Date used</th><th>Type of use</th><th>Damage</th></tr>' +
+      r.log.map(l => '<tr><td>' + fmtDate(l.at) + '</td><td>' + esc(l.by) + '</td><td>' + esc(l.used) + '</td><td>' + (l.dateUsed ? fmtDate(l.dateUsed) : '') + '</td><td>' + esc(l.useType) + '</td><td>' + (l.damage === 'Yes' ? '<b style="color:var(--warn)">Yes</b> ' + esc(l.desc) : 'No') + '</td></tr>').join('') + '</table></div>' : '');
+}
+
+route(/^reports\/personal$/, async () => {
+  if (!adminGuard()) return;
+  setPage('Personal gear report', '<div class="loading">Loading…</div>', { back: '#/reports' });
+  let data; try { data = await api('personalReport'); } catch (e) { setPage('Personal gear report', '<div class="err-msg">' + esc(e.message) + '</div>', { back: '#/reports' }); return; }
+  const rows = data.rows;
+  const f = { member: '', spec: '', owner: '', status: '' };
+  const members = Array.from(new Map(rows.map(r => [r.email, r.member])).entries());
+  const specs = Array.from(new Map(rows.map(r => [r.specialtyId, r.specialty])).entries());
+  const owners = Array.from(new Set(data.owners.concat(rows.map(r => r.owner).filter(Boolean))));
+  const filtered = () => rows.filter(r => (!f.member || r.email === f.member) && (!f.spec || r.specialtyId === f.spec) && (!f.owner || (f.owner === '_none' ? !r.owner : r.owner === f.owner)) &&
+    (!f.status || (f.status === 'problems' ? (r.status === 'Missing' || r.status === 'Damaged') : f.status === 'never' ? !r.status : f.status === 'nodetails' ? (r.missing && r.missing.length) : true)));
+  const sel = (id, label, opts) => '<label class="f grow"><span>' + label + '</span><select id="' + id + '"><option value="">All</option>' + opts.map(o => '<option value="' + esc(o[0]) + '">' + esc(o[1]) + '</option>').join('') + '</select></label>';
+  setPage('Personal gear report', '<div class="card noprint"><div class="row wrap">' + sel('fMember', 'Member', members) + sel('fSpec', 'Category', specs) + '</div><div class="row wrap">' +
+    sel('fOwner', 'Owner', owners.map(o => [o, o]).concat([['_none', '(no owner set)']])) + sel('fStatus', 'Show', [['problems', 'Missing or damaged'], ['never', 'Never inspected'], ['nodetails', 'Missing required details']]) + '</div>' +
+    '<div class="btns"><button class="btn" id="pCsv">Download CSV</button><button class="btn" id="pPrint">Print / Save PDF</button></div></div><div id="pOut"></div>', { back: '#/reports', noVersion: true });
+  const draw = () => {
+    const rs = filtered();
+    let lastMember = '';
+    $('#pOut').innerHTML = '<div class="report"><h2 style="margin:6px 0">' + esc(settings().appName) + ' — Personal gear</h2><div class="small muted">' + plural(rs.length, 'item') + ' · generated ' + fmtDT(new Date().toISOString()) + '</div>' +
+      '<div class="tablewrap card" style="padding:6px;margin-top:8px"><table class="t"><tr><th>Member</th><th>Category</th><th>Item</th><th>Brand</th><th>Model</th><th>Size</th><th>Serial #</th><th>Issued</th><th>Owner</th><th>Status</th><th>Inspected</th></tr>' +
+      rs.map(r => { const m = r.member !== lastMember ? esc(r.member) : ''; lastMember = r.member; return '<tr><td><b>' + m + '</b></td><td>' + esc(r.specialty) + '</td><td>' + esc(r.name) + (r.missing && r.missing.length ? '<div class="tiny" style="color:var(--warn)">' + esc(needsText(r.missing)) + '</div>' : '') + '</td><td>' + esc(r.brand) + '</td><td>' + esc(r.model) + '</td><td>' + esc(r.size) + '</td><td>' + esc(r.serial) + '</td><td>' + (r.issueDate ? fmtDate(r.issueDate) : '') + '</td><td>' + esc(r.owner) + '</td><td>' + chip(r.status, true) + (r.note ? '<div class="tiny">' + esc(r.note) + '</div>' : '') + '</td><td>' + (r.checked ? fmtDate(r.checked) : '') + '</td></tr>'; }).join('') +
+      '</table></div></div>';
+  };
+  ['fMember', 'fSpec', 'fOwner', 'fStatus'].forEach((id, i) => { $('#' + id).onchange = e => { f[['member', 'spec', 'owner', 'status'][i]] = e.target.value; draw(); }; });
+  $('#pPrint').onclick = () => window.print();
+  $('#pCsv').onclick = () => {
+    const cols = [['member', 'Member'], ['email', 'Email'], ['specialty', 'Category'], ['name', 'Item'], ['brand', 'Brand'], ['model', 'Model'], ['size', 'Size'], ['serial', 'Serial number'], ['issueDate', 'Issue date'], ['owner', 'Owner'], ['notes', 'Notes'], ['status', 'Last status'], ['note', 'Inspection note'], ['checked', 'Last inspected'], ['checkedBy', 'Inspected by'], ['missingTxt', 'Missing required']];
+    const q = v => '"' + String(v === undefined || v === null ? '' : v).replace(/"/g, '""') + '"';
+    rows.forEach(r => { r.missingTxt = (r.missing || []).map(f => REQ_LABEL[f]).join('; '); });
+    const csv = [cols.map(c => q(c[1])).join(',')].concat(filtered().map(r => cols.map(c => q(c[0] === 'checked' && r.checked ? new Date(r.checked).toLocaleString() : r[c[0]])).join(','))).join('\r\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv' }));
+    a.download = 'personal-gear-' + todayISO() + '.csv';
+    document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  };
+  draw();
+});
+
+route(/^reports\/history$/, async () => {
+  if (!adminGuard()) return;
+  setPage('Inventory history', '<div class="loading">Loading…</div>', { back: '#/reports' });
+  let r; try { r = await api('history', { limit: 200 }); } catch (e) { setPage('Inventory history', '<div class="err-msg">' + esc(e.message) + '</div>', { back: '#/reports' }); return; }
+  let type = '';
+  const draw = () => {
+    const rows = r.rows.filter(x => !type || x.type === type);
+    setPage('Inventory history', '<div class="seg" id="hType" style="margin-bottom:10px"><button data-t="">All</button><button data-t="Bag">Bags</button><button data-t="Full Rig">Rig</button><button data-t="Personal">Personal</button></div><div class="list">' +
+      rows.map(x => '<button class="li" data-inv="' + x.id + '"><div class="grow"><div class="t">' + esc(x.target) + '</div><div class="s">' + esc(x.type === 'Full Rig' ? 'Full rig check' : x.type) + ' · ' + fmtDT(x.at) + ' · ' + esc(x.by) + '</div>' + (x.alert ? '<div class="s">Alert: ' + esc(x.alert) + '</div>' : '') + '</div>' + (x.problems ? '<span class="chip bad">' + plural(x.problems, 'problem') + '</span>' : '<span class="chip good">OK</span>') + '</button>').join('') +
+      (rows.length ? '' : '<div class="empty">No inventories yet.</div>') + '</div>', { back: '#/reports', keepScroll: true });
+    $$('#hType button').forEach(b => { b.classList.toggle('on', b.dataset.t === type); b.onclick = () => { type = b.dataset.t; draw(); }; });
+    onClick('[data-inv]', async (e, b) => {
+      try {
+        const d = await api('inventoryDetail', { id: b.dataset.inv });
+        const inv = d.inventory;
+        await formModal({ title: inv.Target, submit: '', intro: esc(inv.Type === 'Full Rig' ? 'Full rig check' : inv.Type) + ' · ' + fmtDT(inv.CompletedAt) + ' · ' + esc(inv.InspectorName) + (inv.Notes ? '<br><b>Notes:</b> ' + esc(inv.Notes) : ''),
+          fields: [{ type: 'html', html: '<div class="list">' + d.lines.map(l => '<div class="li static"><div class="grow"><div class="t">' + esc(l.Name) + '</div><div class="s">' + [l.Kind, l.Compartment, [l.Brand, l.Model].filter(Boolean).join(' '), l.Size && 'Size ' + l.Size, l.Serial && 'SN ' + l.Serial, l.Owner].filter(Boolean).map(esc).join(' · ') + (l.Note ? '<br>' + esc(l.Note) : '') + '</div></div>' + chip(l.Status, l.Kind === 'Personal') + '</div>').join('') + '</div>' +
+            (d.ropes.length ? '<div class="section-title">Rope inspections</div><div class="list">' + d.ropes.map(x => '<div class="li static"><div class="grow"><div class="t">🪢 ' + esc(x.Rope) + '</div><div class="s">Used: ' + esc(x.UsedSinceLast) + (x.DateUsed ? ' ' + fmtDate(x.DateUsed) : '') + (x.UseType ? ' · ' + esc(x.UseType) : '') + ' · Damage: ' + esc(x.Damage) + (x.DamageDesc ? ' — ' + esc(x.DamageDesc) : '') + '</div></div></div>').join('') + '</div>' : '') }] });
+      } catch (err) { toast(err.message, 'bad'); }
+    });
+  };
+  draw();
+});
+
+/* ---------- Inventory completion grid ---------- */
+const ddmmyy = v => {
+  if (!v) return '';
+  const d = /^\d{4}-\d\d-\d\d$/.test(v) ? new Date(v + 'T12:00:00') : new Date(v);
+  if (isNaN(d)) return '';
+  const p = n => String(n).padStart(2, '0');
+  return p(d.getDate()) + '/' + p(d.getMonth() + 1) + '/' + String(d.getFullYear()).slice(2);
+};
+const defaultSince = () => store.get('completionSince', new Date().getFullYear() + '-01-01');
+
+route(/^reports\/completion$/, async () => {
+  if (!adminGuard()) return;
+  let since = defaultSince();
+  let data = null;
+  const load = async () => {
+    setPage('Inventory completion', '<div class="loading">Loading…</div>', { back: '#/reports', noVersion: true });
+    try { data = await api('completionGrid', { since }); } catch (e) { setPage('Inventory completion', '<div class="err-msg">' + esc(e.message) + '</div>', { back: '#/reports' }); return; }
+    draw();
+  };
+  const cellHtml = (m, sp) => {
+    const c = m.cats[sp.id], key = esc(m.email) + '|' + sp.id;
+    if (c.state === 'unassigned') return '<td class="cg-un"><button data-cell="' + key + '">Unassigned</button></td>';
+    if (c.state === 'complete') return '<td class="cg-ok"><button data-cell="' + key + '">✓ ' + ddmmyy(c.date) + '</button></td>';
+    const why = [c.notChecked && c.notChecked + ' not inventoried', c.needDetails && c.needDetails + ' need details', !c.items && 'no items'].filter(Boolean).join(' · ');
+    return '<td class="cg-no"><button data-cell="' + key + '">Not complete<small>' + esc(why) + '</small></button></td>';
+  };
+  const draw = () => {
+    const ms = data.members, specs = data.specs;
+    const all = ms.filter(m => m.allComplete).length;
+    const some = ms.filter(m => m.completeCount > 0).length;
+    setPage('Inventory completion',
+      '<div class="card noprint"><label class="f" style="margin:0"><span>Counts as complete if inventoried on or after</span><input type="date" id="cgSince" value="' + esc(since) + '"></label>' +
+      '<div class="help">A category is complete when every item in it has its required details and was inventoried on or after this date. Dates show as dd/mm/yy.</div></div>' +
+      '<div class="stats"><div class="stat"><b style="color:var(--good)">' + all + '</b><span>of ' + ms.length + ' members fully complete</span></div>' +
+      '<div class="stat"><b style="color:var(--warn)">' + (ms.length - all) + '</b><span>not complete</span></div></div>' +
+      '<div class="cgwrap"><table class="cg"><thead><tr><th class="cg-name">Member</th>' + specs.map(sp => '<th>' + esc(sp.name) + '</th>').join('') + '</tr></thead><tbody>' +
+      ms.map(m => '<tr><th class="cg-name"><a href="#/personal?m=' + encodeURIComponent(m.email) + '">' + esc(m.name) + '</a>' + (m.allComplete ? ' <span class="chip good">All done</span>' : '') + '</th>' + specs.map(sp => cellHtml(m, sp)).join('') + '</tr>').join('') +
+      '</tbody></table></div>' + (ms.length ? '' : '<div class="empty card">No members yet.</div>') +
+      '<p class="small muted noprint">Tap a cell to open that member’s gear or to assign / unassign the category.</p>' +
+      '<div class="btns noprint" style="margin-top:6px"><button class="btn primary" id="cgEmail"' + (some ? '' : ' disabled') + '>✉️ Email completed inventories (PDF)</button><button class="btn" id="cgPrint">Print this table</button></div>',
+      { back: '#/reports', noVersion: true });
+    $('#cgSince').onchange = e => { since = e.target.value; store.set('completionSince', since); load(); };
+    $('#cgPrint').onclick = () => window.print();
+    onClick('[data-cell]', async (e, b) => {
+      const [email, spId] = b.dataset.cell.split('|');
+      const m = ms.find(x => x.email === email), sp = specs.find(x => x.id === spId), c = m.cats[spId];
+      const un = c.state === 'unassigned';
+      const info = un ? 'This category is not assigned to ' + esc(m.name) + '. It doesn’t appear in their app and isn’t counted.' :
+        c.state === 'complete' ? 'Complete — inventoried ' + ddmmyy(c.date) + ' (' + plural(c.items, 'item') + ').' :
+        'Not complete: ' + [c.notChecked && c.notChecked + ' of ' + c.items + ' items not inventoried since ' + ddmmyy(since), c.needDetails && c.needDetails + ' missing required details', !c.items && 'no items'].filter(Boolean).join('; ') + '.';
+      const r = await formModal({ title: m.name + ' — ' + sp.name, intro: info, submit: '',
+        actions: (un ? [] : [{ label: 'Open their ' + sp.name, value: 'open' }]).concat([{ label: (un ? 'Assign ' : 'Unassign ') + sp.name, value: 'toggle', danger: !un }]) });
+      if (!r) return;
+      if (r._action === 'open') { location.hash = '#/spec/' + spId + '?m=' + encodeURIComponent(email) + '&reload=1'; return; }
+      if (!needOnline()) return;
+      if (!un && !(await confirmBox('Unassign <b>' + esc(sp.name) + '</b> from ' + esc(m.name) + '? It disappears from their app and from reports. Their items and history are kept and come back if you assign it again.', 'Unassign', true))) return;
+      try { await api('assign', { email, specialtyId: spId, assigned: un }); toast(un ? 'Assigned.' : 'Unassigned.'); S.memberView = null; load(); } catch (err) { toast(err.message, 'bad'); }
+    });
+    $('#cgEmail').onclick = () => emailModal(ms, since);
+  };
+  await load();
+});
+
+async function emailModal(ms, since) {
+  const cand = ms.filter(m => m.completeCount > 0);
+  const list = '<div class="section-title" style="margin:6px 0">Members</div><div class="list" style="max-height:38vh;overflow:auto">' + cand.map(m =>
+    '<label class="li static" style="cursor:pointer"><input type="checkbox" class="emSel" value="' + esc(m.email) + '"' + (m.allComplete ? ' checked' : '') + ' style="width:22px;height:22px">' +
+    '<div class="grow"><div class="t">' + esc(m.name) + '</div><div class="s">' + (m.allComplete ? 'All ' + m.assigned + ' categories complete' : m.completeCount + ' of ' + m.assigned + ' complete — only completed categories are included') + '</div></div></label>').join('') + '</div>' +
+    '<div class="row" style="margin:6px 0 12px"><button type="button" class="linkbtn" id="emAll">Select all</button><button type="button" class="linkbtn" id="emDone">Only fully complete</button></div>';
+  let picked = [];
+  const r = await formModal({
+    title: 'Email completed inventories', submit: 'Send email',
+    intro: 'Makes a PDF record for each selected member — “' + esc(settings().appName) + ' — Completed dd/mm/yy”, their name, then each completed gear category with its items and details — and emails it.',
+    values: { to: me().email, mode: 'each' },
+    fields: [{ type: 'html', html: list },
+      { name: 'mode', label: 'PDF files', type: 'select', options: [['each', 'One PDF per member (recommended)'], ['combined', 'One combined PDF, a page per member']] },
+      { name: 'to', label: 'Send to', type: 'email', required: true, help: 'Defaults to you. Use your records email if you have one.' }],
+    onOpen: form => {
+      $('#emAll', form).onclick = () => $$('.emSel', form).forEach(c => { c.checked = true; });
+      $('#emDone', form).onclick = () => $$('.emSel', form).forEach(c => { c.checked = cand.find(m => m.email === c.value).allComplete; });
+      const orig = form.onsubmit;
+      form.onsubmit = e => {
+        picked = $$('.emSel', form).filter(c => c.checked).map(c => c.value);
+        if (!picked.length) { e.preventDefault(); toast('Select at least one member.', 'bad'); return; }
+        orig(e);
+      };
+    }
+  });
+  if (!r || !needOnline()) return;
+  toast('Making ' + (r.mode === 'combined' ? 'the PDF' : plural(picked.length, 'PDF')) + '…');
+  try {
+    const x = await api('emailInventories', { emails: picked, since, mode: r.mode, to: r.to }, { timeout: 300000 });
+    toast('Sent ' + plural(x.files, 'PDF') + ' (' + plural(x.sent, 'member') + ') to ' + x.to + '.');
+  } catch (e) { toast(e.message, 'bad'); }
+}

@@ -1,0 +1,1155 @@
+/* Dive Team Inventory — phone app (core, member screens, sync) */
+'use strict';
+
+const APP_BUILD = '1.4';
+const CFG = window.APP_CONFIG || {};
+
+/* ---------- small helpers ---------- */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const esc = s => String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const store = {
+  get(k, d) { try { const v = localStorage.getItem('dti_' + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem('dti_' + k, JSON.stringify(v)); } catch (e) { toast('Phone storage is full — sync soon.', 'bad'); } },
+  del(k) { try { localStorage.removeItem('dti_' + k); } catch (e) { /* ignore */ } }
+};
+const uid = p => p + '-' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).slice(2, 8).toUpperCase();
+const todayISO = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); };
+function fmtDate(v) {
+  if (!v) return '';
+  const d = /^\d{4}-\d\d-\d\d$/.test(v) ? new Date(v + 'T12:00:00') : new Date(v);
+  return isNaN(d) ? String(v) : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+}
+function fmtDT(v) {
+  if (!v) return '';
+  const d = new Date(v);
+  return isNaN(d) ? String(v) : d.toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
+const byName = (a, b) => String(a.Name).localeCompare(String(b.Name));
+
+/* ---------- state ---------- */
+const S = {
+  token: store.get('token', ''),
+  boot: store.get('boot', null),
+  queue: store.get('queue', []),
+  failed: store.get('failed', []),
+  drafts: store.get('drafts', {}),
+  lastSync: store.get('lastSync', ''),
+  syncing: false,
+  syncError: '',
+  memberView: null,
+  cleanup: null,
+  refreshable: false
+};
+const me = () => (S.boot && S.boot.user) || {};
+const isAdmin = () => !!me().isAdmin;
+const st = () => (S.boot && S.boot.structure) || { agencies: [], vehicles: [], compartments: [], bags: [], items: [], large: [], ropes: [] };
+const settings = () => (S.boot && S.boot.settings) || { appName: 'Dive Team Inventory', owners: ['TCSO', 'LFD'], ropeTypes: [], useTypes: [] };
+
+/* ---------- server ---------- */
+function apiConfigured() { return CFG.API_URL && !/XXXXXXXX/.test(CFG.API_URL) && /^https?:\/\//.test(CFG.API_URL); }
+async function api(action, data = {}, opts = {}) {
+  if (!apiConfigured()) throw new Error('The app is not connected to the sheet yet: put the Web app URL in config.js.');
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), opts.timeout || 45000);
+  let res;
+  try {
+    res = await fetch(CFG.API_URL, {
+      method: 'POST', redirect: 'follow', signal: ctrl.signal,
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify(Object.assign({ action, token: S.token }, data))
+    });
+  } catch (e) {
+    const er = new Error(navigator.onLine === false ? 'No connection right now.' : 'Could not reach the server. If you have signal, open Connection help.');
+    er.network = true; throw er;
+  } finally { clearTimeout(timer); }
+  let j;
+  try { j = await res.json(); } catch (e) {
+    const er = new Error('Could not reach the server (unexpected reply). Open Connection help.'); er.network = true; throw er;
+  }
+  if (!j.ok) {
+    const er = new Error(j.error || 'Something went wrong.'); er.code = j.code;
+    if (j.code === 'AUTH') signOutLocal(true);
+    throw er;
+  }
+  return j;
+}
+
+function saveBoot() { store.set('boot', S.boot); }
+async function refreshBoot(rerender = true) {
+  if (!S.token) return;
+  const r = await api('bootstrap');
+  S.boot = r;
+  // keep local optimistic changes for anything still waiting to upload
+  S.queue.forEach(op => applyLocal(op, true));
+  saveBoot();
+  S.lastSync = new Date().toISOString(); store.set('lastSync', S.lastSync);
+  S.syncError = '';
+  document.title = settings().appName;
+  $('#appName').textContent = settings().appName;
+  updatePill();
+  if (typeof afterBootRefresh === 'function') afterBootRefresh();
+  if (rerender && S.refreshable && !document.querySelector('.modal-back') && !isTyping()) render();
+}
+function isTyping() { const a = document.activeElement; return a && /INPUT|TEXTAREA|SELECT/.test(a.tagName); }
+
+/* ---------- offline queue ---------- */
+function enqueue(op) {
+  op.clientId = op.clientId || uid('C');
+  op.queuedAt = new Date().toISOString();
+  S.queue.push(op);
+  store.set('queue', S.queue);
+  applyLocal(op, false);
+  saveBoot();
+  updatePill();
+  syncNow();
+}
+
+function gearArrays() {
+  const arrs = [];
+  if (S.boot && S.boot.myGear) arrs.push(S.boot.myGear);
+  if (S.memberView && S.memberView.gear) arrs.push(S.memberView.gear);
+  return arrs;
+}
+
+/** Apply a queued change to the local copy so the phone shows it before it uploads. */
+function applyLocal(op, replay) {
+  if (!S.boot) return;
+  if (op.kind === 'gear') {
+    const g = op.gear;
+    if (g.Brand) {
+      const gearName = g.Name || (gearArrays().map(arr => arr.find(x => x.GearID === g.GearID)).find(Boolean) || {}).Name;
+      addToCatalog(g.Brand, g.Model, gearName);
+    }
+    gearArrays().forEach(arr => {
+      const ex = arr.find(x => x.GearID === g.GearID);
+      if (ex) Object.assign(ex, g);
+      else if (!replay || !arr.some(x => x.GearID === g.GearID)) {
+        const owner = (g.MemberEmail || me().email);
+        const isMine = arr === S.boot.myGear;
+        if ((isMine && owner === me().email) || (!isMine && S.memberView && owner === S.memberView.email)) arr.push(Object.assign({ Active: 'Yes', Order: 500 }, g));
+      }
+    });
+  } else if (op.kind === 'gearRemove') {
+    gearArrays().forEach(arr => { const i = arr.findIndex(x => x.GearID === op.gearId); if (i >= 0) arr.splice(i, 1); });
+  } else if (op.kind === 'inventory') {
+    const problems = op.lines.filter(l => l.status !== 'Present').map(l => ({ kind: l.kind, refId: l.refId, name: l.name, compartment: l.compartment, status: l.status, note: l.note }));
+    const rec = { id: op.clientId, at: op.completedAt, by: me().name, notes: op.notes, problems, pending: true };
+    S.boot.lastChecks = S.boot.lastChecks || { bag: {}, rig: {} };
+    if (op.type === 'Bag') {
+      const prev = S.boot.lastChecks.bag[op.bagId];
+      if (!prev || new Date(prev.at) <= new Date(op.completedAt)) S.boot.lastChecks.bag[op.bagId] = rec;
+      (op.ropes || []).forEach(r => {
+        if (r.damage === 'Yes') {
+          const rope = st().ropes.find(x => x.RopeID === r.ropeId);
+          if (rope) { rope.Status = 'Damaged - Review'; rope.DamageNotes = r.damageDesc + ' (found ' + fmtDate(op.completedAt) + ' by ' + me().name + ')'; }
+        }
+      });
+    } else if (op.type === 'Full Rig') {
+      const prev = S.boot.lastChecks.rig[op.vehicleId];
+      if (!prev || new Date(prev.at) <= new Date(op.completedAt)) S.boot.lastChecks.rig[op.vehicleId] = rec;
+    } else if (op.type === 'Personal') {
+      gearArrays().forEach(arr => op.lines.forEach(l => {
+        const g = arr.find(x => x.GearID === l.refId);
+        if (g && (!g.LastChecked || new Date(g.LastChecked) <= new Date(op.completedAt))) {
+          Object.assign(g, { LastStatus: l.status, LastNote: l.note, LastChecked: op.completedAt, LastCheckedBy: me().name });
+        }
+      }));
+    }
+  }
+}
+
+async function syncNow() {
+  if (S.syncing || !S.token || !apiConfigured()) return;
+  if (!S.queue.length) {
+    try { await refreshBoot(); } catch (e) { S.syncError = e.message; updatePill(); }
+    return;
+  }
+  S.syncing = true; updatePill();
+  try {
+    const ops = S.queue.slice(0, 20);
+    const r = await api('sync', { ops }, { timeout: 90000 });
+    const done = new Set(r.results.map(x => x.clientId));
+    const failed = r.results.filter(x => !x.ok);
+    const alerts = r.results.filter(x => x.ok && x.result && x.result.alertSentTo && !/^FAILED/.test(x.result.alertSentTo));
+    S.queue = S.queue.filter(o => !done.has(o.clientId));
+    store.set('queue', S.queue);
+    if (failed.length) {
+      S.failed = S.failed.concat(failed.map(f => ({ error: f.error, at: new Date().toISOString(), op: ops.find(o => o.clientId === f.clientId) })));
+      store.set('failed', S.failed);
+      toast('A change could not be saved: ' + failed[0].error, 'bad');
+    } else if (alerts.length) {
+      toast('Uploaded. Alert email sent about the problems found.');
+    }
+    S.syncing = false;
+    if (S.queue.length) return syncNow();
+    await refreshBoot();
+  } catch (e) {
+    S.syncing = false;
+    S.syncError = e.network ? '' : e.message;
+    updatePill();
+  }
+}
+
+function updatePill() {
+  const p = $('#syncPill');
+  if (!p) return;
+  const n = S.queue.length;
+  p.className = 'pill';
+  if (!S.token) { p.textContent = navigator.onLine ? 'Online' : 'Offline'; if (!navigator.onLine) p.classList.add('off'); return; }
+  if (S.syncing) p.textContent = 'Syncing…';
+  else if (!navigator.onLine) { p.textContent = 'Offline' + (n ? ' · ' + n + ' waiting' : ''); p.classList.add('off'); }
+  else if (S.syncError) { p.textContent = 'Sync problem'; p.classList.add('err'); }
+  else if (n) { p.textContent = n + ' waiting'; p.classList.add('off'); }
+  else p.textContent = 'Synced';
+}
+
+/* ---------- UI primitives ---------- */
+let toastTimer;
+function toast(msg, kind) {
+  const t = $('#toast');
+  t.textContent = msg; t.className = 'show' + (kind ? ' ' + kind : '');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.className = ''; }, kind === 'bad' ? 5000 : 2800);
+}
+
+function setPage(title, html, opts = {}) {
+  if (S.cleanup) { try { S.cleanup(); } catch (e) { /* ignore */ } S.cleanup = null; }
+  $('#pageTitle').textContent = title;
+  const back = $('#backBtn');
+  back.hidden = !opts.back;
+  back.onclick = () => { if (opts.back) location.hash = opts.back; };
+  S.refreshable = !!opts.refreshable;
+  $('#main').innerHTML = html + (opts.noVersion ? '' : '<div class="ver noprint">Version ' + APP_BUILD + '</div>');
+  document.body.classList.toggle('has-submitbar', !!$('#main .submitbar'));
+  if (!opts.keepScroll) window.scrollTo(0, 0);
+}
+
+function onClick(sel, fn, root = document) { $$(sel, root).forEach(el => el.addEventListener('click', e => fn(e, el))); }
+
+function closeModal() { $('#modalRoot').innerHTML = ''; }
+
+/**
+ * Generic form in a bottom sheet. fields: [{name,label,type,options,required,placeholder,help,rows,min,step}]
+ * Resolves with the values, {_action:x} for extra buttons, or null on cancel.
+ */
+function formModal({ title, fields = [], values = {}, submit = 'Save', actions = [], intro = '', onOpen }) {
+  return new Promise(resolve => {
+    const fieldHtml = fields.map(f => {
+      const v = values[f.name] !== undefined ? values[f.name] : (f.value !== undefined ? f.value : '');
+      const id = 'fm_' + f.name;
+      let input;
+      if (f.type === 'select') {
+        const opts = (f.options || []).map(o => Array.isArray(o) ? o : [o, o]);
+        if (v !== '' && !opts.some(o => String(o[0]) === String(v))) opts.push([v, v]);
+        input = '<select id="' + id + '" name="' + f.name + '">' + opts.map(o => '<option value="' + esc(o[0]) + '"' + (String(o[0]) === String(v) ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select>';
+      } else if (f.type === 'textarea') {
+        input = '<textarea id="' + id + '" name="' + f.name + '" rows="' + (f.rows || 3) + '" placeholder="' + esc(f.placeholder || '') + '">' + esc(v) + '</textarea>';
+      } else if (f.type === 'checkbox') {
+        return '<label class="f row"><input type="checkbox" id="' + id + '" name="' + f.name + '"' + (v ? ' checked' : '') + ' style="width:22px;height:22px"> <b>' + esc(f.label) + '</b></label>';
+      } else if (f.type === 'html') {
+        return f.html;
+      } else {
+        input = '<input id="' + id + '" name="' + f.name + '" type="' + (f.type || 'text') + '" value="' + esc(v) + '" placeholder="' + esc(f.placeholder || '') + '"' +
+          (f.min !== undefined ? ' min="' + f.min + '"' : '') + (f.step ? ' step="' + f.step + '"' : '') + (f.autocomplete ? ' autocomplete="' + f.autocomplete + '"' : '') + (f.inputmode ? ' inputmode="' + f.inputmode + '"' : '') + '>';
+      }
+      return '<label class="f"><span>' + esc(f.label) + (f.required ? ' *' : '') + '</span>' + input + (f.help ? '<div class="help">' + f.help + '</div>' : '') + '</label>';
+    }).join('');
+    $('#modalRoot').innerHTML = '<div class="modal-back"><form class="modal" novalidate><h3>' + esc(title) + '</h3>' + (intro ? '<div class="small muted" style="margin-bottom:12px">' + intro + '</div>' : '') +
+      '<div class="err-msg" hidden></div>' + fieldHtml +
+      '<div class="btns">' + (submit ? '<button class="btn primary" type="submit">' + esc(submit) + '</button>' : '') + '<button class="btn" type="button" data-cancel>' + (submit ? 'Cancel' : 'Close') + '</button></div>' +
+      (actions.length ? '<div class="btns" style="margin-top:10px">' + actions.map(a => '<button type="button" class="btn ' + (a.danger ? 'danger' : '') + '" data-act="' + esc(a.value) + '">' + esc(a.label) + '</button>').join('') + '</div>' : '') +
+      '</form></div>';
+    const form = $('#modalRoot form');
+    const done = v => { closeModal(); resolve(v); };
+    form.querySelector('[data-cancel]').onclick = () => done(null);
+    $('#modalRoot .modal-back').addEventListener('click', e => { if (e.target.classList.contains('modal-back')) done(null); });
+    $$('[data-act]', form).forEach(b => b.onclick = () => done({ _action: b.dataset.act }));
+    form.onsubmit = e => {
+      e.preventDefault();
+      const out = {};
+      for (const f of fields) {
+        if (f.type === 'html') continue;
+        const el = form.elements[f.name];
+        out[f.name] = f.type === 'checkbox' ? el.checked : el.value.trim();
+        if (f.required && !out[f.name]) {
+          const m = $('.err-msg', form); m.hidden = false; m.textContent = f.label + ' is required.'; el.focus(); return;
+        }
+      }
+      done(out);
+    };
+    if (onOpen) onOpen(form);
+    const first = form.querySelector('input:not([type=checkbox]),textarea,select');
+    if (first && !('ontouchstart' in window)) first.focus();
+  });
+}
+
+function confirmBox(msg, ok = 'OK', danger = false) {
+  return new Promise(resolve => {
+    $('#modalRoot').innerHTML = '<div class="modal-back"><div class="modal"><p style="margin:0 0 14px">' + msg + '</p><div class="btns"><button class="btn ' + (danger ? 'solid-danger' : 'primary') + '" data-ok>' + esc(ok) + '</button><button class="btn" data-no>Cancel</button></div></div></div>';
+    $('#modalRoot [data-ok]').onclick = () => { closeModal(); resolve(true); };
+    $('#modalRoot [data-no]').onclick = () => { closeModal(); resolve(false); };
+  });
+}
+
+/** Missing / Damaged picker with a note. Resolves {status, note} or null. */
+function statusModal(name, cur = {}, labels = {}, preset = null) {
+  labels = labels || {}; cur = cur || {};
+  return new Promise(resolve => {
+    let status = cur.status && cur.status !== 'Present' ? cur.status : (preset && preset.status) || 'Missing';
+    $('#modalRoot').innerHTML = '<div class="modal-back"><div class="modal"><h3>' + esc(name) + '</h3>' +
+      '<div class="seg" style="margin-bottom:12px"><button type="button" data-s="Present" class="good">' + esc(labels.Present || 'Present') + '</button><button type="button" data-s="Missing" class="bad">Missing</button><button type="button" data-s="Damaged" class="warn">Damaged</button></div>' +
+      '<label class="f"><span>Note (what is wrong, where it is)</span><textarea rows="3" id="stNote">' + esc(cur.note || (!cur.status && preset && preset.note) || '') + '</textarea>' + (!cur.status && preset && preset.note ? '<div class="help">Filled in from the last check — edit if it changed.</div>' : '') + '</label>' +
+      '<div class="btns"><button class="btn primary" data-ok>Save</button><button class="btn" data-no>Cancel</button></div>' +
+      (cur.status ? '<div class="btns" style="margin-top:10px"><button class="btn" data-clear>Clear (not checked)</button></div>' : '') + '</div></div>';
+    const paint = () => $$('#modalRoot [data-s]').forEach(b => b.classList.toggle('on', b.dataset.s === status));
+    $$('#modalRoot [data-s]').forEach(b => b.onclick = () => { status = b.dataset.s; paint(); });
+    paint();
+    $('#modalRoot [data-ok]').onclick = () => { const note = $('#stNote').value.trim(); closeModal(); resolve({ status, note }); };
+    $('#modalRoot [data-no]').onclick = () => { closeModal(); resolve(null); };
+    const c = $('#modalRoot [data-clear]'); if (c) c.onclick = () => { closeModal(); resolve({ clear: true }); };
+  });
+}
+
+function chip(status, personal) {
+  if (status === 'Present') return '<span class="chip good">' + (personal ? 'Good' : 'Present') + '</span>';
+  if (status === 'Good') return '<span class="chip good">Good</span>';
+  if (status === 'Missing') return '<span class="chip bad">Missing</span>';
+  if (status === 'Damaged') return '<span class="chip warn">Damaged</span>';
+  if (status === 'Deficient') return '<span class="chip bad">Deficient</span>';
+  if (status === 'Damaged - Review') return '<span class="chip warn">Damaged – Review</span>';
+  return '<span class="chip">' + esc(status || 'Not checked') + '</span>';
+}
+
+/* ---------- drafts (an unfinished check survives leaving the page) ---------- */
+function draft(key) { return S.drafts[key] || (S.drafts[key] = { lines: {}, ropes: {}, notes: '', started: new Date().toISOString() }); }
+function saveDrafts() { store.set('drafts', S.drafts); }
+function dropDraft(key) { delete S.drafts[key]; saveDrafts(); }
+
+/* ---------- routing ---------- */
+const ROUTES = [];
+function route(re, fn, pub) { ROUTES.push({ re, fn, pub }); }
+
+function parseHash() {
+  const h = location.hash.replace(/^#\/?/, '');
+  const i = h.indexOf('?');
+  const path = i >= 0 ? h.slice(0, i) : h;
+  const q = {}; new URLSearchParams(i >= 0 ? h.slice(i + 1) : '').forEach((v, k) => { q[k] = v; });
+  return { path: decodeURIComponent(path), q };
+}
+
+async function render() {
+  closeModal();
+  const { path, q } = parseHash();
+  for (const r of ROUTES) {
+    const m = path.match(r.re);
+    if (!m) continue;
+    if (!r.pub && !S.token) { if (path.indexOf('scan/') === 0) store.set('afterLogin', '#/' + path); return viewLogin(); }
+    if (!r.pub && !S.boot) {
+      setPage('Loading', '<div class="loading">Getting your gear lists…</div>');
+      try { await refreshBoot(false); } catch (e) { return setPage('Can’t load', '<div class="err-msg">' + esc(e.message) + '</div><button class="btn block" onclick="render()">Try again</button> <p class="center"><a href="#/help">Connection help</a></p>'); }
+    }
+    if (!r.pub && me().mustChange && path !== 'account') { location.hash = '#/account?force=1'; return; }
+    try { await r.fn(...m.slice(1).map(x => x && decodeURIComponent(x)), q); } catch (e) { console.error(e); setPage('Error', '<div class="err-msg">' + esc(e.message) + '</div><a class="btn block" href="#/">Home</a>'); }
+    return;
+  }
+  location.hash = '#/';
+}
+
+/* =====================================================================
+ *  Sign in / account
+ * ===================================================================== */
+function viewLogin(mode) {
+  const signup = mode === 'signup';
+  setPage(signup ? 'Create an account' : 'Sign in', '<div class="auth"><div class="logo">🤿</div><h2>' + esc(settings().appName) + '</h2>' +
+    '<form class="card" id="authForm" novalidate><div class="err-msg" hidden></div>' +
+    (signup ? '<div class="row"><label class="f grow"><span>First name</span><input name="first" type="text" autocomplete="given-name"></label><label class="f grow"><span>Last name</span><input name="last" type="text" autocomplete="family-name"></label></div>' : '') +
+    '<label class="f"><span>Email' + (signup ? ' (use your agency email)' : '') + '</span><input name="email" type="email" autocomplete="username" inputmode="email"></label>' +
+    '<label class="f"><span>Password</span><input name="password" type="password" autocomplete="' + (signup ? 'new-password' : 'current-password') + '"></label>' +
+    (signup ? '<label class="f"><span>Security code</span><input name="code" type="text" autocapitalize="characters" autocomplete="off"><div class="help">Ask a team admin for the code.</div></label>' : '') +
+    '<button class="btn primary block" type="submit">' + (signup ? 'Create account' : 'Sign in') + '</button></form>' +
+    '<p class="center">' + (signup ? '<a href="#/login">I already have an account</a>' : '<a href="#/signup">Create an account</a>') + '</p>' +
+    '<p class="center small"><a href="#/help">Connection help</a> · <a href="#/share">Install on phone</a></p></div>', { noVersion: false });
+  const f = $('#authForm');
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const d = Object.fromEntries(new FormData(f).entries());
+    const m = $('.err-msg', f); m.hidden = true;
+    const btn = $('button[type=submit]', f); btn.disabled = true; btn.textContent = 'Please wait…';
+    try {
+      const r = await api(signup ? 'signup' : 'login', d);
+      S.token = r.token; store.set('token', S.token);
+      await refreshBoot(false);
+      const after = store.get('afterLogin', ''); store.del('afterLogin');
+      const target = r.mustChange ? '#/account?force=1' : (after || '#/');
+      if (location.hash !== target) location.hash = target; else render();
+    } catch (err) {
+      m.hidden = false; m.textContent = err.message;
+      btn.disabled = false; btn.textContent = signup ? 'Create account' : 'Sign in';
+    }
+  };
+}
+route(/^login$/, () => S.token ? (location.hash = '#/') : viewLogin(), true);
+route(/^signup$/, () => S.token ? (location.hash = '#/') : viewLogin('signup'), true);
+
+function signOutLocal(expired) {
+  S.token = ''; store.del('token');
+  if (expired) toast('Please sign in again.', 'bad');
+  if (!S.queue.length) { S.boot = null; store.del('boot'); }
+  setTimeout(render, 0);
+}
+
+route(/^account$/, (q) => {
+  const u = me();
+  const force = q && q.force;
+  setPage('My account', (force ? '<div class="ok-msg">An admin gave you a temporary password. Choose your own password to continue.</div>' : '') +
+    '<div class="card"><dl class="kv"><dt>Name</dt><dd>' + esc(u.name) + '</dd><dt>Email</dt><dd>' + esc(u.email) + '</dd><dt>Access</dt><dd>' + (u.isAdmin ? (u.isLead ? 'Lead (admin)' : 'Admin') : 'Member') + '</dd>' +
+    '<dt>Last synced</dt><dd>' + (S.lastSync ? fmtDT(S.lastSync) : 'Never') + '</dd><dt>Waiting to upload</dt><dd>' + S.queue.length + '</dd></dl></div>' +
+    '<form class="card" id="pwForm"><h2>Change password</h2><div class="err-msg" hidden></div>' +
+    (force ? '' : '<label class="f"><span>Current password</span><input name="oldPassword" type="password" autocomplete="current-password"></label>') +
+    '<label class="f"><span>New password</span><input name="newPassword" type="password" autocomplete="new-password"></label><button class="btn primary block">Change password</button></form>' +
+    (S.failed.length ? '<div class="card"><h2>Changes that could not be saved</h2>' + S.failed.map(f => '<div class="small" style="margin-bottom:6px">' + esc(fmtDT(f.at)) + ' — ' + esc(f.error) + '</div>').join('') + '<button class="btn small" id="clrFailed">Clear list</button></div>' : '') +
+    '<div class="btns"><a class="btn" href="#/offline">Offline status</a><a class="btn" href="#/help">Connection help</a><button class="btn danger" id="signOut">Sign out</button></div>', { back: force ? '' : '#/' });
+  $('#pwForm').onsubmit = async e => {
+    e.preventDefault();
+    const d = Object.fromEntries(new FormData(e.target).entries());
+    const m = $('.err-msg', e.target); m.hidden = true;
+    try {
+      await api('changePassword', d);
+      toast('Password changed.');
+      if (S.boot) { S.boot.user.mustChange = false; saveBoot(); }
+      location.hash = '#/';
+    } catch (err) { m.hidden = false; m.textContent = err.message; }
+  };
+  const cf = $('#clrFailed'); if (cf) cf.onclick = () => { S.failed = []; store.set('failed', []); render(); };
+  $('#signOut').onclick = async () => {
+    if (S.queue.length && !(await confirmBox(plural(S.queue.length, 'change') + ' have not uploaded yet. They will stay on this phone and upload after the next sign-in. Sign out anyway?', 'Sign out', true))) return;
+    try { await api('logout'); } catch (e) { /* offline is fine */ }
+    signOutLocal(false);
+    location.hash = '#/login';
+  };
+});
+
+/* =====================================================================
+ *  Home
+ * ===================================================================== */
+route(/^$/, () => {
+  const u = me();
+  const gear = (S.boot.myGear || []);
+  const probs = gear.filter(g => g.LastStatus === 'Missing' || g.LastStatus === 'Damaged').length;
+  const never = gear.filter(g => !g.LastStatus).length;
+  const need = gear.filter(g => missingReq(g).length).length;
+  setPage('Hi ' + (u.first || ''), '<a class="dlbanner" href="#/offline" data-dlstatus></a><div class="tiles">' +
+    '<a class="tile primary" href="#/personal"><span class="ico">🤿</span><b>My personal gear</b><span class="sub">' + plural(gear.length, 'item') + (probs ? ' · ' + probs + ' need attention' : need ? ' · ' + need + ' need details' : never ? ' · ' + never + ' not checked yet' : '') + '</span></a>' +
+    '<a class="tile primary" href="#/group"><span class="ico">🚒</span><b>Group gear</b><span class="sub">Vehicles, bags, ropes &amp; equipment</span></a>' +
+    '<a class="tile" href="#/docs"><span class="ico">📄</span><b>Documents</b><span class="sub">' + plural((S.boot.documents || []).length, 'PDF') + ' · SOPs, manuals</span></a>' +
+    '<a class="tile" href="#/offline" id="offTile"><span class="ico">📥</span><b>Offline status</b><span class="sub" data-dlstatus></span></a>' +
+    '<a class="tile wide" href="#/scan"><span class="ico">▦</span><div><b>Scan a bag or rope label</b><div class="sub muted small">Opens that bag’s inventory</div></div></a>' +
+    (u.isAdmin ? '<a class="tile" href="#/admin"><span class="ico">⚙️</span><b>Admin</b><span class="sub">Gear lists, members, settings</span></a><a class="tile" href="#/reports"><span class="ico">📋</span><b>Reports</b><span class="sub">Needs attention, history, PDFs</span></a>' : '') +
+    '<a class="tile" href="#/share"><span class="ico">📲</span><b>Share app</b><span class="sub">QR code &amp; install steps</span></a>' +
+    '<a class="tile" href="#/account"><span class="ico">👤</span><b>My account</b><span class="sub">' + esc(u.email) + '</span></a>' +
+    '</div>', { refreshable: true });
+  if (typeof paintDl === 'function') paintDl();
+});
+
+/* =====================================================================
+ *  Personal gear
+ * ===================================================================== */
+async function memberContext(q) {
+  const m = q && q.m ? q.m.toLowerCase() : '';
+  if (!m || m === me().email) return { email: me().email, name: me().name, gear: S.boot.myGear || [], unassigned: S.boot.unassigned || [], self: true, qs: '' };
+  if (!isAdmin()) throw new Error('Only admins can open another member’s gear.');
+  if (!S.memberView || S.memberView.email !== m || q.reload) {
+    setPage('Loading', '<div class="loading">Loading member gear…</div>');
+    const r = await api('memberGear', { email: m });
+    S.memberView = { email: m, name: r.member.name, gear: r.gear, unassigned: r.unassigned || [] };
+    S.queue.forEach(op => applyLocal(op, true));
+  }
+  return { email: m, name: S.memberView.name, gear: S.memberView.gear, unassigned: S.memberView.unassigned || [], self: false, qs: '?m=' + encodeURIComponent(m) };
+}
+
+function specStats(gear) {
+  const bad = gear.filter(g => g.LastStatus === 'Missing' || g.LastStatus === 'Damaged').length;
+  const never = gear.filter(g => !g.LastStatus).length;
+  const dates = gear.map(g => g.LastChecked).filter(Boolean).sort();
+  const need = gear.filter(g => missingReq(g).length).length;
+  return { bad, never, need, oldest: never ? '' : dates[0], latest: dates[dates.length - 1] };
+}
+
+route(/^personal$/, async (q) => {
+  const ctx = await memberContext(q);
+  const specs = (S.boot.specialties || []).filter(sp => !ctx.unassigned.includes(sp.SpecialtyID));
+  const html = (ctx.self ? '' : '<div class="ok-msg">Viewing <b>' + esc(ctx.name) + '</b>’s personal gear as an admin.' + (ctx.unassigned.length ? ' Not assigned: ' + esc((S.boot.specialties || []).filter(sp => ctx.unassigned.includes(sp.SpecialtyID)).map(sp => sp.Name).join(', ')) + '.' : '') + '</div>') +
+    '<div class="list">' + specs.map(s => {
+      const g = ctx.gear.filter(x => x.SpecialtyID === s.SpecialtyID);
+      const ss = specStats(g);
+      return '<a class="li" href="#/spec/' + s.SpecialtyID + ctx.qs + '"><div class="grow"><div class="t">' + esc(s.Name) + '</div><div class="s">' + plural(g.length, 'item') +
+        (ss.latest ? ' · last checked ' + fmtDate(ss.latest) : '') + '</div></div>' +
+        (ss.bad ? '<span class="chip bad">' + ss.bad + ' problem' + (ss.bad > 1 ? 's' : '') + '</span>' : ss.need ? '<span class="chip warn">' + ss.need + ' need details</span>' : ss.never ? '<span class="chip">' + ss.never + ' not checked</span>' : g.length ? '<span class="chip good">All good</span>' : '') +
+        '<span class="chev">›</span></a>';
+    }).join('') + (specs.length ? '' : '<div class="empty">No gear categories assigned yet. An admin can assign them in Reports → Inventory completion.</div>') + '</div>' +
+    '<p class="small muted">Open a category, then tap an item to record its size, serial number, issue date and owner, and to inspect it.</p>';
+  setPage(ctx.self ? 'My personal gear' : ctx.name, html, { back: ctx.self ? '#/' : '#/admin/users', refreshable: ctx.self });
+});
+
+/* ---------- required details (set per item by admins) ---------- */
+const REQ_FIELDS = ['Brand', 'Model', 'Size', 'Serial', 'IssueDate', 'Owner'];
+const REQ_LABEL = { Brand: 'Brand', Model: 'Item', Size: 'Size', Serial: 'Serial number', IssueDate: 'Issue date', Owner: 'Owner' };
+function normReq(v) {
+  const raw = String(v === undefined || v === null ? '' : v).trim();
+  if (!raw) return ['Brand'];
+  if (/^none$/i.test(raw)) return [];
+  const list = raw.split(',').map(x => x.trim());
+  if (list.includes('Model') && !list.includes('Brand')) list.push('Brand');
+  return REQ_FIELDS.filter(f => list.includes(f));
+}
+function reqFor(g) {
+  const t = g.TypeID && (S.boot.gearTypes || []).find(x => x.TypeID === g.TypeID);
+  return normReq(t ? t.Required : '');
+}
+const missingReq = g => reqFor(g).filter(f => !String(g[f] || '').trim());
+const needsText = miss => 'Needs: ' + miss.map(f => REQ_LABEL[f]).join(', ');
+
+function gearSub(g) {
+  return [[g.Brand, g.Model].filter(Boolean).join(' '), g.Size && 'Size ' + g.Size, g.Serial && 'SN ' + g.Serial, g.Owner, g.IssueDate && 'Issued ' + fmtDate(g.IssueDate)].filter(Boolean).map(esc).join(' · ');
+}
+
+/* ---------- brands & items (shared list, type-to-filter) ---------- */
+const catalog = () => (S.boot && S.boot.catalog) || [];
+const lcs = v => String(v || '').trim().toLowerCase();
+function brandList() {
+  const seen = new Map();
+  catalog().forEach(c => { if (c.brand && !seen.has(lcs(c.brand))) seen.set(lcs(c.brand), c.brand); });
+  return Array.from(seen.values()).sort((a, b) => a.localeCompare(b));
+}
+/** Items for a brand, limited to this kind of gear (items an admin listed without a gear type show for every kind). */
+function itemList(brand, gearName) {
+  const b = lcs(brand); if (!b) return [];
+  const rows = catalog().filter(c => lcs(c.brand) === b && c.item && (!c.gearType || lcs(c.gearType) === lcs(gearName)));
+  return Array.from(new Set(rows.map(c => c.item))).sort((a, b2) => a.localeCompare(b2));
+}
+function addToCatalog(brand, item, gearType) {
+  if (!S.boot || !brand) return;
+  S.boot.catalog = S.boot.catalog || [];
+  const ex = S.boot.catalog.find(c => lcs(c.brand) === lcs(brand));
+  if (!ex) S.boot.catalog.push({ brand, item: '', gearType: '' });
+  if (item && !S.boot.catalog.some(c => lcs(c.brand) === lcs(brand) && lcs(c.item) === lcs(item) && (!c.gearType || lcs(c.gearType) === lcs(gearType)))) S.boot.catalog.push({ brand: ex ? ex.brand : brand, item, gearType: gearType || '' });
+}
+
+function comboHtml(name, value, label, placeholder, required) {
+  return '<label class="f"><span>' + esc(label) + (required ? ' *' : '') + '</span><div class="combo"><input name="' + name + '" type="text" autocomplete="off" autocapitalize="words" spellcheck="false" role="combobox" aria-autocomplete="list" value="' + esc(value) + '" placeholder="' + esc(placeholder) + '">' +
+    '<button type="button" class="combo-x" tabindex="-1" aria-label="Clear">×</button><div class="combo-list" role="listbox" hidden></div></div></label>';
+}
+
+/** Turns an input into a type-to-filter list. opts: {options(), noun, empty, onPick(v), onType()} */
+function wireCombo(input, opts) {
+  const list = input.parentElement.querySelector('.combo-list');
+  let shown = [], active = -1;
+  const hi = (o, t) => { const i = t ? o.toLowerCase().indexOf(t) : -1; return i < 0 ? esc(o) : esc(o.slice(0, i)) + '<b>' + esc(o.slice(i, i + t.length)) + '</b>' + esc(o.slice(i + t.length)); };
+  const draw = () => {
+    if (input.disabled) return;
+    const raw = input.value.trim(), t = raw.toLowerCase();
+    const all = opts.options();
+    shown = all.filter(o => !t || o.toLowerCase().includes(t))
+      .sort((a, b) => (b.toLowerCase().startsWith(t) - a.toLowerCase().startsWith(t)) || a.localeCompare(b)).slice(0, 60);
+    const exact = all.some(o => o.toLowerCase() === t);
+    let html = shown.map((o, i) => '<div class="combo-opt' + (i === active ? ' on' : '') + '" data-i="' + i + '" role="option">' + hi(o, t) + '</div>').join('');
+    if (raw && !exact) html += '<div class="combo-opt combo-add' + (active === shown.length ? ' on' : '') + '" data-add="1">+ Add “' + esc(raw) + '” as a new ' + esc(opts.noun) + '</div>';
+    if (!html) html = '<div class="combo-empty">' + esc(opts.empty || 'Start typing') + '</div>';
+    list.innerHTML = html; list.hidden = false;
+  };
+  const close = () => { list.hidden = true; active = -1; };
+  const pick = (v, isNew) => {
+    input.value = v; input.dataset.confirmed = isNew ? lcs(v) : ''; close();
+    if (opts.onPick) opts.onPick(v, isNew);
+  };
+  input.addEventListener('focus', () => { active = -1; draw(); });
+  input.addEventListener('input', () => { active = -1; input.dataset.confirmed = ''; draw(); if (opts.onType) opts.onType(input.value); });
+  input.addEventListener('blur', () => setTimeout(close, 180));
+  input.addEventListener('keydown', e => {
+    if (list.hidden) return;
+    const n = shown.length + (list.querySelector('.combo-add') ? 1 : 0);
+    if (e.key === 'ArrowDown') { active = Math.min(active + 1, n - 1); draw(); e.preventDefault(); }
+    else if (e.key === 'ArrowUp') { active = Math.max(active - 1, 0); draw(); e.preventDefault(); }
+    else if (e.key === 'Enter' && active >= 0) { e.preventDefault(); active < shown.length ? pick(shown[active]) : pick(input.value.trim(), true); }
+    else if (e.key === 'Escape') close();
+  });
+  list.addEventListener('mousedown', e => e.preventDefault());
+  list.addEventListener('click', e => {
+    const o = e.target.closest('.combo-opt'); if (!o) return;
+    if (o.dataset.add) pick(input.value.trim(), true); else pick(shown[+o.dataset.i]);
+  });
+  input.parentElement.querySelector('.combo-x').onclick = () => { input.value = ''; input.dataset.confirmed = ''; if (opts.onPick) opts.onPick(''); input.focus(); };
+  return { refresh: () => { if (!list.hidden) draw(); } };
+}
+
+/** Wires Brand → Item fields inside a form. Item only offers the chosen brand's items. */
+function wireBrandItem(form, gearName) {
+  const bIn = form.elements.Brand, mIn = form.elements.Model;
+  const sync = () => {
+    const has = !!bIn.value.trim();
+    mIn.disabled = !has;
+    mIn.placeholder = has ? (itemList(bIn.value, gearName).length ? 'Start typing to pick a model' : 'No items for this brand yet — type to add one') : 'Pick a brand first';
+  };
+  wireCombo(bIn, { options: brandList, noun: 'brand', empty: 'No brands yet — type one to add it',
+    onPick: v => { if (mIn.value && !itemList(v, gearName).some(i => lcs(i) === lcs(mIn.value))) mIn.value = ''; sync(); if (v) setTimeout(() => mIn.focus(), 0); },
+    onType: () => { if (mIn.value && !itemList(bIn.value, gearName).some(i => lcs(i) === lcs(mIn.value))) mIn.value = ''; sync(); } });
+  wireCombo(mIn, { options: () => itemList(bIn.value, gearName), noun: 'item', empty: 'No items for this brand yet — type one to add it' });
+  sync();
+}
+
+/** Before saving: brand is required; anything typed that isn't in the list yet is confirmed so typos don't become new brands. */
+async function checkBrandItem(form, gearName, required) {
+  required = required || ['Brand'];
+  const bIn = form.elements.Brand, mIn = form.elements.Model;
+  const brand = bIn.value.trim(), item = mIn.value.trim();
+  if (!brand && required.includes('Brand')) { toast('Brand is required for this item.', 'bad'); bIn.focus(); return null; }
+  if (!brand) return { Brand: '', Model: '' };
+  if (!item && required.includes('Model')) { toast('Item is required for this item.', 'bad'); mIn.focus(); return null; }
+  const knownB = brandList().find(b => lcs(b) === lcs(brand));
+  if (!knownB && bIn.dataset.confirmed !== lcs(brand) && !(await confirmBox('“' + esc(brand) + '” isn’t in the brand list yet. Add it as a new brand?', 'Add brand'))) return null;
+  const knownI = itemList(brand, gearName).find(i => lcs(i) === lcs(item));
+  if (item && !knownI && mIn.dataset.confirmed !== lcs(item) && !(await confirmBox('“' + esc(item) + '” isn’t listed under ' + esc(knownB || brand) + ' yet. Add it as a new item?', 'Add item'))) return null;
+  return { Brand: knownB || brand, Model: knownI || item };
+}
+
+route(/^spec\/([^/]+)$/, async (specId, q) => {
+  const ctx = await memberContext(q);
+  const spec = (S.boot.specialties || []).find(s => s.SpecialtyID === specId);
+  if (!spec) { location.hash = '#/personal' + ctx.qs; return; }
+  const gear = ctx.gear.filter(g => g.SpecialtyID === specId);
+  const d = S.drafts['spec:' + ctx.email + ':' + specId];
+  setPage(spec.Name, (ctx.self ? '' : '<div class="ok-msg">' + esc(ctx.name) + '</div>') +
+    '<a class="rigcard" style="background:var(--brand-2)" href="#/speccheck/' + specId + ctx.qs + '"><b>✓ Check all ' + esc(spec.Name.toLowerCase()) + '</b><span>' + (d ? 'Check in progress — tap to continue' : 'Go down the list and mark each item good, missing or damaged') + '</span></a>' +
+    '<div class="section-title">Items</div><div class="list">' + gear.map(g =>
+      '<a class="li" href="#/item/' + g.GearID + ctx.qs + '"><div class="grow"><div class="t">' + esc(g.Name) + '</div>' + (gearSub(g) ? '<div class="s">' + gearSub(g) + '</div>' : '') +
+      (missingReq(g).length ? '<div class="warn-tag">⚠ ' + esc(needsText(missingReq(g))) + '</div>' : '') +
+      (g.LastChecked ? '<div class="s">Checked ' + fmtDate(g.LastChecked) + (g.LastNote ? ' — ' + esc(g.LastNote) : '') + '</div>' : '') + '</div>' + chip(g.LastStatus, true) + '<span class="chev">›</span></a>'
+    ).join('') + (gear.length ? '' : '<div class="empty">No items.</div>') + '</div>' +
+    '<button class="btn block" id="addItem">+ Add an item</button>', { back: '#/personal' + ctx.qs, refreshable: ctx.self });
+  $('#addItem').onclick = async () => {
+    const v = await formModal({ title: 'Add an item to ' + spec.Name, submit: 'Next', intro: 'Next you’ll pick its brand and fill in its details.', fields: [{ name: 'Name', label: 'What is it?', required: true, placeholder: 'e.g. Dive light, spare gloves' }] });
+    if (!v) return;
+    const g = { GearID: uid('PG'), SpecialtyID: specId, MemberEmail: ctx.email, LastStatus: '', Name: v.Name };
+    enqueue({ kind: 'gear', gear: g });
+    location.hash = '#/item/' + g.GearID + ctx.qs;
+  };
+});
+
+route(/^item\/([^/]+)$/, async (gearId, q) => {
+  const ctx = await memberContext(q);
+  const g = ctx.gear.find(x => x.GearID === gearId);
+  if (!g) { setPage('Item', '<div class="empty">This item was removed.</div>', { back: '#/personal' + ctx.qs }); return; }
+  const spec = (S.boot.specialties || []).find(s => s.SpecialtyID === g.SpecialtyID) || { Name: '' };
+  const owners = settings().owners || [];
+  const ownerOpts = [['', '— choose —']].concat(owners.map(o => [o, o]));
+  if (g.Owner && !owners.includes(g.Owner)) ownerOpts.push([g.Owner, g.Owner]);
+  const hasPrev = !!(g.Brand || g.Size || g.Serial || g.IssueDate || g.Owner);
+  const req = reqFor(g), miss = missingReq(g);
+  const star = f => req.includes(f) ? ' *' : '';
+  let pick = '';
+  const inspectHtml = '<div class="section-title">Inspect this item</div><div class="card">' +
+    '<div class="seg" id="insSeg"><button type="button" data-s="Present" class="good">✓ Good</button><button type="button" data-s="Damaged" class="warn">Damaged</button><button type="button" data-s="Missing" class="bad">Missing</button></div>' +
+    '<label class="f" style="margin-top:12px"><span>Note (optional)</span><textarea id="insNote" rows="2" placeholder="e.g. small tear at left wrist seal"></textarea></label>' +
+    '<button class="btn primary block" id="insSave" disabled>Save inspection</button><div class="help center">Date and time are stamped automatically.</div></div>';
+  const detailsHtml = '<div class="section-title">Details</div><form class="card" id="detForm" novalidate>' +
+    (miss.length ? '<div class="lastfound" style="margin-bottom:12px"><b class="h">Required for this item</b>Please fill in: <b>' + esc(miss.map(f => REQ_LABEL[f]).join(', ')) + '</b>.</div>' :
+      hasPrev ? '<div class="ok-msg small" style="margin-bottom:12px">Loaded from the last inventory' + (g.UpdatedAt ? ' (' + fmtDate(g.UpdatedAt) + ')' : '') + '. Only change what’s different.</div>' : '') +
+    comboHtml('Brand', g.Brand, 'Brand', 'Start typing a brand', req.includes('Brand')) +
+    comboHtml('Model', g.Model, 'Item', 'Pick a brand first', req.includes('Model')) +
+    '<div class="row"><label class="f grow"><span>Size' + star('Size') + '</span><input name="Size" type="text" value="' + esc(g.Size) + '"></label>' +
+    '<label class="f grow"><span>Owner' + star('Owner') + '</span><select name="Owner">' + ownerOpts.map(o => '<option value="' + esc(o[0]) + '"' + (o[0] === (g.Owner || '') ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select></label></div>' +
+    '<label class="f"><span>Serial number' + star('Serial') + '</span><input name="Serial" type="text" autocomplete="off" value="' + esc(g.Serial) + '"></label>' +
+    '<label class="f"><span>Issue date' + star('IssueDate') + '</span><input name="IssueDate" type="date" value="' + esc(g.IssueDate) + '"></label>' +
+    '<label class="f"><span>Notes</span><textarea name="Notes" rows="2">' + esc(g.Notes) + '</textarea></label>' +
+    (req.length ? '<div class="help" style="margin:-4px 0 10px">* required for this item</div>' : '') +
+    '<button class="btn primary block" type="submit">Save details</button></form>';
+  setPage(g.Name, (ctx.self ? '' : '<div class="ok-msg">' + esc(ctx.name) + '</div>') +
+    '<div class="card"><div class="row"><div class="grow"><div class="muted small">' + esc(spec.Name) + '</div><div style="font-size:20px;font-weight:700">' + esc(g.Name) + ' <button class="linkbtn small" id="renItem">Rename</button></div>' +
+    (g.Brand ? '<div class="small">' + esc([g.Brand, g.Model].filter(Boolean).join(' — ')) + '</div>' : '') + '</div>' + chip(g.LastStatus, true) + '</div>' +
+    (g.LastChecked ? '<div class="small muted" style="margin-top:6px">Last inspected ' + fmtDT(g.LastChecked) + (g.LastCheckedBy ? ' by ' + esc(g.LastCheckedBy) : '') + '</div>' : '<div class="small muted" style="margin-top:6px">Never inspected</div>') +
+    (g.LastNote ? '<div class="damage-note">' + esc(g.LastNote) + '</div>' : '') + '</div>' +
+
+    // Required details missing (e.g. a newly added item): ask for them first.
+    (miss.length ? detailsHtml + inspectHtml : inspectHtml + detailsHtml) +
+
+    '<div class="section-title">Inspection history</div><div class="list" id="hist"><div class="empty">' + (navigator.onLine ? 'Loading…' : 'Available when online.') + '</div></div>' +
+    '<button class="btn danger block" id="rmItem">Remove this item</button>', { back: '#/spec/' + g.SpecialtyID + ctx.qs });
+
+  const form = $('#detForm');
+  wireBrandItem(form, g.Name);
+  const paint = () => { $$('#insSeg button').forEach(b => b.classList.toggle('on', b.dataset.s === pick)); $('#insSave').disabled = !pick; };
+  $$('#insSeg button').forEach(b => b.onclick = () => {
+    pick = b.dataset.s; paint();
+    // Same problem as last time? Bring the last note back so it doesn't have to be retyped.
+    const n = $('#insNote');
+    if (pick !== 'Present' && !n.value.trim() && g.LastStatus === pick && g.LastNote) n.value = g.LastNote;
+  });
+  $('#insSave').onclick = () => {
+    const note = $('#insNote').value.trim();
+    if (pick !== 'Present' && !note && !confirm('Add a note about what is wrong? Tap Cancel to add one, OK to save without.')) return;
+    enqueue({ kind: 'inventory', type: 'Personal', memberEmail: ctx.email, specialtyId: g.SpecialtyID, completedAt: new Date().toISOString(), notes: '',
+      lines: [{ kind: 'Personal', refId: g.GearID, name: g.Name, status: pick, note }] });
+    toast(pick === 'Present' ? 'Inspection saved.' : 'Inspection saved — an alert will be emailed.');
+    render();
+  };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const v = { Size: form.elements.Size.value.trim(), Owner: form.elements.Owner.value, Serial: form.elements.Serial.value.trim(), IssueDate: form.elements.IssueDate.value, Notes: form.elements.Notes.value.trim() };
+    const empty = ['Size', 'Serial', 'IssueDate', 'Owner'].filter(f => req.includes(f) && !v[f]);
+    if (empty.length) {
+      toast(REQ_LABEL[empty[0]] + ' is required for this item.', 'bad');
+      $$('#detForm .f').forEach(l => l.classList.toggle('need', empty.some(f => l.querySelector('[name="' + f + '"]'))));
+      form.elements[empty[0]].focus(); return;
+    }
+    const bm = await checkBrandItem(form, g.Name, req);
+    if (!bm) return;
+    Object.assign(v, bm);
+    enqueue({ kind: 'gear', gear: Object.assign({ GearID: g.GearID, MemberEmail: ctx.email }, v) });
+    toast('Details saved.');
+    render();
+  };
+  $('#renItem').onclick = async () => {
+    const v = await formModal({ title: 'Rename item', values: { Name: g.Name }, fields: [{ name: 'Name', label: 'Item', required: true }] });
+    if (!v) return;
+    enqueue({ kind: 'gear', gear: { GearID: g.GearID, MemberEmail: ctx.email, Name: v.Name } });
+    render();
+  };
+  $('#rmItem').onclick = async () => {
+    if (!(await confirmBox('Remove <b>' + esc(g.Name) + '</b> from ' + (ctx.self ? 'your' : esc(ctx.name) + '’s') + ' inventory? Its history stays in the sheet.', 'Remove', true))) return;
+    enqueue({ kind: 'gearRemove', gearId: g.GearID });
+    location.hash = '#/spec/' + g.SpecialtyID + ctx.qs;
+  };
+  if (navigator.onLine && apiConfigured()) {
+    api('itemHistory', { gearId }).then(r => {
+      const h = $('#hist'); if (!h) return;
+      h.innerHTML = r.rows.length ? r.rows.map(x => '<div class="li static"><div class="grow"><div class="t">' + fmtDT(x.at) + '</div><div class="s">' + esc(x.by) + (x.note ? ' — ' + esc(x.note) : '') + '</div></div>' + chip(x.status, true) + '</div>').join('') : '<div class="empty">No inspections yet.</div>';
+    }).catch(() => { const h = $('#hist'); if (h) h.innerHTML = '<div class="empty">Could not load history.</div>'; });
+  }
+});
+
+/* ---------- reusable checklist rows ---------- */
+function ckRow(ref, name, sub, state, warn, personal) {
+  const s = state || {};
+  return '<div class="ck-row' + (s.status ? ' st-' + s.status : '') + '" data-ref="' + esc(ref) + '" id="row-' + esc(ref) + '">' +
+    '<button type="button" class="ck-main"><span class="ck-box">' + (s.status === 'Present' ? '✓' : s.status === 'Missing' ? '✕' : s.status === 'Damaged' ? '!' : '') + '</span>' +
+    '<span class="grow"><div class="ck-name">' + name + '</div>' + (sub ? '<div class="ck-sub">' + sub + '</div>' : '') +
+    (s.status && s.status !== 'Present' ? '<div class="ck-note"><b>' + esc(s.status) + '</b>' + (s.note ? ' — ' + esc(s.note) : '') + '</div>' : '') +
+    (warn ? '<div class="warn-tag">⚠ Last check: ' + esc(warn.status) + (warn.note ? ' — ' + esc(warn.note) : '') + '</div>' : '') + '</span></button>' +
+    '<button type="button" class="ck-more" aria-label="Missing or damaged">⋯</button></div>';
+}
+
+/** Wire tap (= present / clear) and ⋯ (= missing/damaged) for every .ck-row in the page. */
+function wireChecklist(d, names, rerender, labels, prev) {
+  $$('.ck-row').forEach(row => {
+    const ref = row.dataset.ref;
+    $('.ck-main', row).onclick = () => {
+      const cur = d.lines[ref];
+      if (cur && cur.status === 'Present') delete d.lines[ref];
+      else if (cur && cur.status !== 'Present') { /* keep problem; open editor */ return $('.ck-more', row).click(); }
+      else d.lines[ref] = { status: 'Present', note: '' };
+      saveDrafts(); rerender();
+    };
+    $('.ck-more', row).onclick = async () => {
+      const r = await statusModal(names[ref] || '', d.lines[ref] || {}, labels, prev && prev[ref]);
+      if (!r) return;
+      if (r.clear) delete d.lines[ref]; else d.lines[ref] = { status: r.status, note: r.note };
+      saveDrafts(); rerender();
+    };
+  });
+}
+
+function submitBar(done, total, label) {
+  return '<div class="submitbar"><div class="inner"><div class="grow progress"><b>' + done + ' of ' + total + '</b> checked</div><button class="btn primary" id="submitBtn">' + esc(label || 'Submit') + '</button></div></div>';
+}
+
+function keepScrollRender(fn) { const y = window.scrollY; fn(); window.scrollTo(0, y); }
+
+/* ---------- personal: check a whole category ---------- */
+route(/^speccheck\/([^/]+)$/, async (specId, q) => {
+  const ctx = await memberContext(q);
+  const spec = (S.boot.specialties || []).find(s => s.SpecialtyID === specId);
+  if (!spec) { location.hash = '#/personal'; return; }
+  const key = 'spec:' + ctx.email + ':' + specId;
+  const d = draft(key);
+  const draw = () => {
+    const gear = ctx.gear.filter(g => g.SpecialtyID === specId);
+    Object.keys(d.lines).forEach(k => { if (!gear.some(g => g.GearID === k)) delete d.lines[k]; });
+    const prob = gear.filter(g => g.LastStatus === 'Missing' || g.LastStatus === 'Damaged');
+    const names = {}; gear.forEach(g => { names[g.GearID] = g.Name; });
+    const done = gear.filter(g => d.lines[g.GearID]).length;
+    setPage('Check ' + spec.Name, (ctx.self ? '' : '<div class="ok-msg">' + esc(ctx.name) + '</div>') +
+      (prob.length ? '<div class="lastfound"><b class="h">Last check found</b><ul>' + prob.map(g => '<li><b>' + esc(g.Name) + '</b>: ' + esc(g.LastStatus) + (g.LastNote ? ' — ' + esc(g.LastNote) : '') + ' <span class="muted small">(' + fmtDate(g.LastChecked) + ')</span></li>').join('') + '</ul></div>' : '') +
+      '<div class="row" style="margin-bottom:8px"><div class="grow small muted">Tap = good · ⋯ = missing / damaged</div><button class="btn small" id="allBtn">Check all</button></div>' +
+      '<div class="ck">' + gear.map(g => ckRow(g.GearID, esc(g.Name), (gearSub(g) || '') + (missingReq(g).length ? '<div class="warn-tag">⚠ ' + esc(needsText(missingReq(g))) + ' — add on the item page</div>' : ''), d.lines[g.GearID], (g.LastStatus === 'Missing' || g.LastStatus === 'Damaged') ? { status: g.LastStatus, note: g.LastNote } : null, true)).join('') + '</div>' +
+      '<label class="f"><span>Notes for this check (optional)</span><textarea id="ckNotes" rows="2">' + esc(d.notes) + '</textarea></label>' +
+      submitBar(done, gear.length, 'Submit'), { back: '#/spec/' + specId + ctx.qs, keepScroll: true });
+    const prev = {}; prob.forEach(g => { prev[g.GearID] = { status: g.LastStatus, note: g.LastNote }; });
+    wireChecklist(d, names, () => keepScrollRender(draw), { Present: 'Good' }, prev);
+    $('#ckNotes').oninput = e => { d.notes = e.target.value; saveDrafts(); };
+    $('#allBtn').onclick = () => { gear.forEach(g => { if (!d.lines[g.GearID]) d.lines[g.GearID] = { status: 'Present', note: '' }; }); saveDrafts(); keepScrollRender(draw); };
+    $('#submitBtn').onclick = () => {
+      const missing = gear.filter(g => !d.lines[g.GearID]);
+      if (missing.length) { toast(plural(missing.length, 'item') + ' not marked yet.', 'bad'); const el = $('#row-' + missing[0].GearID); if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); } return; }
+      enqueue({ kind: 'inventory', type: 'Personal', memberEmail: ctx.email, specialtyId: specId, completedAt: new Date().toISOString(), notes: d.notes,
+        lines: gear.map(g => ({ kind: 'Personal', refId: g.GearID, name: g.Name, status: d.lines[g.GearID].status, note: d.lines[g.GearID].note })) });
+      const bad = gear.filter(g => d.lines[g.GearID].status !== 'Present').length;
+      dropDraft(key);
+      toast(bad ? 'Saved. ' + plural(bad, 'problem') + ' — alert email will be sent.' : 'Saved — all good.');
+      location.hash = '#/spec/' + specId + ctx.qs;
+    };
+  };
+  window.scrollTo(0, 0);
+  draw();
+});
+
+/* =====================================================================
+ *  Group gear: agencies → vehicles → bags
+ * ===================================================================== */
+const vehBags = vid => st().bags.filter(b => b.VehicleID === vid);
+const vehComps = vid => st().compartments.filter(c => c.VehicleID === vid);
+function bagStatus(bagId) {
+  const lc = S.boot.lastChecks && S.boot.lastChecks.bag[bagId];
+  if (!lc) return { s: 'Never checked' };
+  return { s: lc.problems.length ? 'Deficient' : 'Good', at: lc.at, by: lc.by, pending: lc.pending, n: lc.problems.length };
+}
+
+route(/^group$/, () => {
+  const ags = st().agencies;
+  if (ags.length === 1) { location.replace('#/agency/' + ags[0].AgencyID); return; }
+  setPage('Group gear', '<div class="list">' + ags.map(a => {
+    const vs = st().vehicles.filter(v => v.AgencyID === a.AgencyID);
+    return '<a class="li" href="#/agency/' + a.AgencyID + '"><div class="grow"><div class="t">' + esc(a.Name) + '</div><div class="s">' + plural(vs.length, 'vehicle') + '</div></div><span class="chev">›</span></a>';
+  }).join('') + (ags.length ? '' : '<div class="empty">No group gear set up yet.' + (isAdmin() ? ' <a href="#/admin">Add an agency in Admin</a>.' : ' An admin needs to add it.') + '</div>') + '</div>', { back: '#/', refreshable: true });
+});
+
+route(/^agency\/([^/]+)$/, (id) => {
+  const a = st().agencies.find(x => x.AgencyID === id);
+  if (!a) { location.hash = '#/group'; return; }
+  const vs = st().vehicles.filter(v => v.AgencyID === id);
+  setPage(a.Name, '<div class="list">' + vs.map(v => {
+    const bags = vehBags(v.VehicleID);
+    const def = bags.filter(b => bagStatus(b.BagID).s === 'Deficient').length;
+    const rig = S.boot.lastChecks.rig[v.VehicleID];
+    return '<a class="li" href="#/vehicle/' + v.VehicleID + '"><div class="grow"><div class="t">' + esc(v.Name) + '</div><div class="s">' + plural(bags.length, 'bag') +
+      (rig ? ' · rig checked ' + fmtDate(rig.at) : '') + '</div></div>' + (def ? '<span class="chip bad">' + def + ' deficient</span>' : '') + '<span class="chev">›</span></a>';
+  }).join('') + (vs.length ? '' : '<div class="empty">No vehicles yet.</div>') + '</div>', { back: st().agencies.length > 1 ? '#/group' : '#/', refreshable: true });
+});
+
+route(/^vehicle\/([^/]+)$/, (id) => {
+  const v = st().vehicles.find(x => x.VehicleID === id);
+  if (!v) { location.hash = '#/group'; return; }
+  const rig = S.boot.lastChecks.rig[id];
+  const rigDraft = S.drafts['rig:' + id];
+  const comps = vehComps(id);
+  const bags = vehBags(id);
+  const groups = comps.map(c => ({ name: c.Name, bags: bags.filter(b => b.CompartmentID === c.CompartmentID) })).filter(g => g.bags.length);
+  const loose = bags.filter(b => !comps.some(c => c.CompartmentID === b.CompartmentID));
+  if (loose.length) groups.push({ name: comps.length ? 'No compartment assigned' : 'Bags', bags: loose });
+  setPage(v.Name, '<a class="rigcard" href="#/rig/' + id + '"><b>Full rig check</b><span>' + (rigDraft ? 'In progress — tap to continue' : rig ? 'Last: ' + fmtDT(rig.at) + ' · ' + esc(rig.by) + (rig.problems.length ? ' · ' + plural(rig.problems.length, 'problem') : ' · all present') : 'Compartment by compartment: is every bag and large item there?') + '</span></a>' +
+    groups.map(g => '<div class="section-title">' + esc(g.name) + '</div><div class="list">' + g.bags.map(b => {
+      const s = bagStatus(b.BagID);
+      const dr = S.drafts['bag:' + b.BagID];
+      return '<a class="li" href="#/bag/' + b.BagID + '"><div class="grow"><div class="t">' + esc(b.Name) + '</div><div class="s">' + (dr ? '<b>Check in progress</b>' : s.at ? fmtDT(s.at) + ' · ' + esc(s.by) + (s.pending ? ' · waiting to upload' : '') : 'Never checked') + '</div></div>' + chip(s.s === 'Deficient' ? 'Deficient' : s.s) + '<span class="chev">›</span></a>';
+    }).join('') + '</div>').join('') +
+    (bags.length ? '' : '<div class="empty card">No bags on this vehicle yet.</div>'), { back: '#/agency/' + v.AgencyID, refreshable: true });
+});
+
+/* ---------- bag check ---------- */
+route(/^bag\/([^/]+)$/, (bagId, q) => {
+  const bag = st().bags.find(b => b.BagID === bagId);
+  if (!bag) { setPage('Bag', '<div class="empty card">This bag is not on this phone’s list. Sync and try again.</div>', { back: '#/' }); return; }
+  const veh = st().vehicles.find(v => v.VehicleID === bag.VehicleID) || {};
+  const comp = st().compartments.find(c => c.CompartmentID === bag.CompartmentID);
+  const key = 'bag:' + bagId;
+  const d = draft(key);
+  const ropeTypes = settings().useTypes || [];
+  let highlight = q && q.rope;
+  const draw = () => {
+    const items = st().items.filter(i => i.BagID === bagId);
+    const ropes = st().ropes.filter(r => r.BagID === bagId);
+    const last = S.boot.lastChecks.bag[bagId];
+    const lastMap = {}; (last ? last.problems : []).forEach(p => { lastMap[p.refId] = p; });
+    const damagedRopes = ropes.filter(r => r.Status === 'Damaged - Review');
+    const names = {}; items.forEach(i => { names[i.ItemID] = i.Name; });
+    const ropeDone = r => { const x = d.ropes[r.RopeID]; return x && x.present && (x.present === 'Missing' || (x.used && x.damage)); };
+    const done = items.filter(i => d.lines[i.ItemID]).length + ropes.filter(ropeDone).length;
+    const lastBox = (last && last.problems.length) || damagedRopes.length;
+    setPage(bag.Name, '<div class="small muted" style="margin:-4px 2px 10px">' + esc(veh.Name || '') + (comp ? ' · ' + esc(comp.Name) : '') + (last ? ' · last checked ' + fmtDT(last.at) + ' by ' + esc(last.by) : ' · never checked') + '</div>' +
+      (lastBox ? '<div class="lastfound"><b class="h">Last check found</b><ul>' +
+        (last ? last.problems.filter(p => p.kind !== 'Rope').map(p => '<li><b>' + esc(p.name) + '</b>: ' + esc(p.status) + (p.note ? ' — ' + esc(p.note) : '') + '</li>').join('') : '') +
+        damagedRopes.map(r => '<li><b>Rope ' + esc(r.Name) + '</b>: damaged — ' + esc(r.DamageNotes || 'see notes') + '</li>').join('') +
+        (last ? last.problems.filter(p => p.kind === 'Rope' && !damagedRopes.some(r => r.RopeID === p.refId)).map(p => '<li><b>Rope ' + esc(p.name) + '</b>: ' + esc(p.status) + (p.note ? ' — ' + esc(p.note) : '') + '</li>').join('') : '') +
+        '</ul><div class="small muted" style="margin-top:4px">Nothing is pre-filled — check each item again.</div></div>' : '') +
+      (items.length ? '<div class="row" style="margin-bottom:8px"><div class="grow small muted">Tap = present · ⋯ = missing / damaged</div><button class="btn small" id="allBtn">Check all</button></div>' +
+        '<div class="ck">' + items.map(i => ckRow(i.ItemID, esc(i.Name) + (Number(i.Qty) > 1 ? ' <span class="qty">× ' + esc(i.Qty) + '</span>' : ''), '', d.lines[i.ItemID], lastMap[i.ItemID])).join('') + '</div>' : (ropes.length ? '' : '<div class="empty card">No equipment listed for this bag yet.</div>')) +
+      (ropes.length ? '<div class="section-title">Ropes</div><div class="ck">' + ropes.map(r => ropeCard(r, d.ropes[r.RopeID] || {}, ropeTypes, lastMap[r.RopeID])).join('') + '</div>' : '') +
+      '<label class="f"><span>Notes for this check (optional)</span><textarea id="ckNotes" rows="2">' + esc(d.notes) + '</textarea></label>' +
+      submitBar(done, items.length + ropes.length, 'Submit'), { back: '#/vehicle/' + bag.VehicleID, keepScroll: true });
+    wireChecklist(d, names, () => keepScrollRender(draw), null, lastMap);
+    wireRopes(d, () => keepScrollRender(draw));
+    $('#ckNotes').oninput = e => { d.notes = e.target.value; saveDrafts(); };
+    const ab = $('#allBtn'); if (ab) ab.onclick = () => { items.forEach(i => { if (!d.lines[i.ItemID]) d.lines[i.ItemID] = { status: 'Present', note: '' }; }); saveDrafts(); keepScrollRender(draw); };
+    if (highlight) { const el = $('#rope-' + highlight); if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); } highlight = ''; }
+    $('#submitBtn').onclick = () => {
+      const missI = items.filter(i => !d.lines[i.ItemID]);
+      const missR = ropes.filter(r => !ropeDone(r));
+      if (missI.length || missR.length) {
+        toast((missI.length ? plural(missI.length, 'item') : '') + (missI.length && missR.length ? ' and ' : '') + (missR.length ? plural(missR.length, 'rope') : '') + ' not finished.', 'bad');
+        const el = missI.length ? $('#row-' + missI[0].ItemID) : $('#rope-' + missR[0].RopeID);
+        if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); }
+        return;
+      }
+      const bad = ropes.find(r => { const x = d.ropes[r.RopeID]; return x.present === 'Present' && x.damage === 'Yes' && !x.damageDesc; });
+      if (bad) { toast('Describe the damage on rope ' + bad.Name + '.', 'bad'); const el = $('#rope-' + bad.RopeID); if (el) el.scrollIntoView({ block: 'center' }); return; }
+      const lines = items.map(i => ({ kind: 'Item', refId: i.ItemID, name: i.Name, expected: i.Qty, status: d.lines[i.ItemID].status, note: d.lines[i.ItemID].note, compartment: comp ? comp.Name : '' }))
+        .concat(ropes.map(r => { const x = d.ropes[r.RopeID]; return { kind: 'Rope', refId: r.RopeID, name: r.Name, status: x.present === 'Missing' ? 'Missing' : (x.damage === 'Yes' ? 'Damaged' : 'Present'), note: x.present === 'Missing' ? (x.note || '') : (x.damage === 'Yes' ? x.damageDesc : ''), compartment: comp ? comp.Name : '' }; }));
+      const ropeOps = ropes.filter(r => d.ropes[r.RopeID].present === 'Present').map(r => {
+        const x = d.ropes[r.RopeID];
+        return { ropeId: r.RopeID, usedSinceLast: x.used, dateUsed: x.dateUsed || '', useType: x.useType || '', damage: x.damage, damageDesc: x.damageDesc || '' };
+      });
+      enqueue({ kind: 'inventory', type: 'Bag', bagId, vehicleId: bag.VehicleID, completedAt: new Date().toISOString(), notes: d.notes, lines, ropes: ropeOps });
+      dropDraft(key);
+      const n = lines.filter(l => l.status !== 'Present').length;
+      toast(n ? 'Saved. ' + plural(n, 'problem') + ' — alert email will be sent.' : 'Saved — everything present.');
+      location.hash = '#/vehicle/' + bag.VehicleID;
+    };
+  };
+  window.scrollTo(0, 0);
+  draw();
+});
+
+function ropeCard(r, x, useTypes, lastProb) {
+  const seg = (field, opts) => '<div class="seg" data-rope="' + r.RopeID + '" data-field="' + field + '">' + opts.map(o => '<button type="button" data-v="' + esc(o[0]) + '" class="' + (o[2] || '') + (x[field] === o[0] ? ' on' : '') + '">' + esc(o[1]) + '</button>').join('') + '</div>';
+  const info = [r.Type, r.Length && r.Length + (/\d$/.test(r.Length) ? ' ft' : ''), r.Color, r.Serial && 'SN ' + r.Serial, r.InServiceDate && 'in service ' + fmtDate(r.InServiceDate)].filter(Boolean).map(esc).join(' · ');
+  return '<div class="rope" id="rope-' + r.RopeID + '"><div class="row"><div class="grow"><div class="ck-name">🪢 ' + esc(r.Name) + '</div><div class="ck-sub">' + info + '</div></div>' + (r.Status !== 'In Service' ? chip(r.Status) : '') + '</div>' +
+    (r.Status === 'Damaged - Review' && r.DamageNotes ? '<div class="damage-note">⚠ Damage reported: ' + esc(r.DamageNotes) + '</div>' : '') +
+    (lastProb && lastProb.status === 'Missing' ? '<div class="warn-tag">⚠ Last check: Missing' + (lastProb.note ? ' — ' + esc(lastProb.note) : '') + '</div>' : '') +
+    '<div class="q"><span>Rope is…</span>' + seg('present', [['Present', 'Present', 'good'], ['Missing', 'Missing', 'bad']]) + '</div>' +
+    (x.present === 'Missing' ? '<label class="f q"><span>Note</span><input type="text" data-rope="' + r.RopeID + '" data-input="note" value="' + esc(x.note || '') + '"></label>' : '') +
+    (x.present === 'Present' ? '<div class="q"><span>Used since last inspection?</span>' + seg('used', [['No', 'No'], ['Yes', 'Yes']]) + '</div>' +
+      (x.used === 'Yes' ? '<div class="row q"><label class="f grow" style="margin:0"><span>Date used</span><input type="date" data-rope="' + r.RopeID + '" data-input="dateUsed" value="' + esc(x.dateUsed || '') + '" max="' + todayISO() + '"></label>' +
+        '<label class="f grow" style="margin:0"><span>Type of use</span><select data-rope="' + r.RopeID + '" data-input="useType"><option value="">— choose —</option>' + useTypes.map(t => '<option' + (x.useType === t ? ' selected' : '') + '>' + esc(t) + '</option>').join('') + '</select></label></div>' : '') +
+      '<div class="q"><span>Any damage?</span>' + seg('damage', [['No', 'No', 'good'], ['Yes', 'Yes', 'warn']]) + '</div>' +
+      (x.damage === 'Yes' ? '<label class="f q"><span>Describe the damage *</span><textarea rows="2" data-rope="' + r.RopeID + '" data-input="damageDesc" placeholder="Where on the rope, what it looks like">' + esc(x.damageDesc || '') + '</textarea><div class="help">The rope will be flagged <b>Damaged – Review</b> for an admin.</div></label>' : '') : '') +
+    '</div>';
+}
+
+function wireRopes(d, rerender) {
+  $$('.seg[data-rope] button').forEach(b => b.onclick = () => {
+    const seg = b.parentElement; const id = seg.dataset.rope; const f = seg.dataset.field;
+    const x = d.ropes[id] || (d.ropes[id] = {});
+    x[f] = b.dataset.v;
+    if (f === 'used' && x.used === 'Yes' && !x.dateUsed) x.dateUsed = todayISO();
+    saveDrafts(); rerender();
+  });
+  $$('[data-input][data-rope]').forEach(el => {
+    const h = () => { const x = d.ropes[el.dataset.rope] || (d.ropes[el.dataset.rope] = {}); x[el.dataset.input] = el.value; saveDrafts(); };
+    el.addEventListener('input', h); el.addEventListener('change', h);
+  });
+}
+
+/* ---------- full rig check ---------- */
+route(/^rig\/([^/]+)$/, (vid) => {
+  const v = st().vehicles.find(x => x.VehicleID === vid);
+  if (!v) { location.hash = '#/group'; return; }
+  const key = 'rig:' + vid;
+  const d = draft(key);
+  const draw = () => {
+    const comps = vehComps(vid);
+    const bags = vehBags(vid);
+    const large = st().large.filter(l => l.VehicleID === vid);
+    const groups = comps.map(c => ({ c, rows: bags.filter(b => b.CompartmentID === c.CompartmentID).map(b => ({ ref: 'B:' + b.BagID, kind: 'Bag', id: b.BagID, name: b.Name, qty: 1 }))
+      .concat(large.filter(l => l.CompartmentID === c.CompartmentID).map(l => ({ ref: 'L:' + l.EquipID, kind: 'Large', id: l.EquipID, name: l.Name, qty: l.Qty }))) }));
+    const known = new Set(comps.map(c => c.CompartmentID));
+    const loose = bags.filter(b => !known.has(b.CompartmentID)).map(b => ({ ref: 'B:' + b.BagID, kind: 'Bag', id: b.BagID, name: b.Name, qty: 1 }))
+      .concat(large.filter(l => !known.has(l.CompartmentID)).map(l => ({ ref: 'L:' + l.EquipID, kind: 'Large', id: l.EquipID, name: l.Name, qty: l.Qty })));
+    if (loose.length) groups.push({ c: { CompartmentID: '_none', Name: 'No compartment assigned' }, rows: loose });
+    const all = groups.reduce((a, g) => a.concat(g.rows.map(r => Object.assign({ comp: g.c.Name }, r))), []);
+    const last = S.boot.lastChecks.rig[vid];
+    const lastMap = {}; (last ? last.problems : []).forEach(p => { lastMap[(p.kind === 'Bag' ? 'B:' : 'L:') + p.refId] = p; });
+    const names = {}; all.forEach(r => { names[r.ref] = r.name; });
+    const done = all.filter(r => d.lines[r.ref]).length;
+    setPage(v.Name + ' — rig check', '<div class="small muted" style="margin:-4px 2px 10px">' + (last ? 'Last full rig check ' + fmtDT(last.at) + ' by ' + esc(last.by) : 'No full rig check yet') + ' · bag contents are not checked here.</div>' +
+      (last && last.problems.length ? '<div class="lastfound"><b class="h">Last check found</b><ul>' + last.problems.map(p => '<li><b>' + esc(p.name) + '</b> (' + esc(p.compartment || '') + '): ' + esc(p.status) + (p.note ? ' — ' + esc(p.note) : '') + '</li>').join('') + '</ul></div>' : '') +
+      groups.map(g => '<div class="ck"><div class="ck-head"><span>' + esc(g.c.Name) + '</span>' + (g.rows.length ? '<button type="button" class="btn small" data-allc="' + g.c.CompartmentID + '">All present</button>' : '') + '</div>' +
+        (g.rows.length ? g.rows.map(r => ckRow(r.ref, (r.kind === 'Bag' ? '🎒 ' : '') + esc(r.name) + (Number(r.qty) > 1 ? ' <span class="qty">× ' + esc(r.qty) + '</span>' : ''), r.kind === 'Bag' ? 'Bag' : 'Large equipment', d.lines[r.ref], lastMap[r.ref])).join('') : '<div class="empty">Nothing assigned here.</div>') + '</div>').join('') +
+      (all.length ? '' : '<div class="empty card">Nothing is assigned to this vehicle yet.</div>') +
+      '<label class="f"><span>Notes for this check (optional)</span><textarea id="ckNotes" rows="2">' + esc(d.notes) + '</textarea></label>' +
+      submitBar(done, all.length, 'Submit'), { back: '#/vehicle/' + vid, keepScroll: true });
+    wireChecklist(d, names, () => keepScrollRender(draw), null, lastMap);
+    $('#ckNotes').oninput = e => { d.notes = e.target.value; saveDrafts(); };
+    onClick('[data-allc]', (e, b) => {
+      const g = groups.find(x => x.c.CompartmentID === b.dataset.allc);
+      g.rows.forEach(r => { if (!d.lines[r.ref]) d.lines[r.ref] = { status: 'Present', note: '' }; });
+      saveDrafts(); keepScrollRender(draw);
+    });
+    $('#submitBtn').onclick = () => {
+      const miss = all.filter(r => !d.lines[r.ref]);
+      if (!all.length) { toast('Nothing to check on this vehicle.', 'bad'); return; }
+      if (miss.length) { toast(plural(miss.length, 'item') + ' not marked yet.', 'bad'); const el = $('#row-' + CSS.escape(miss[0].ref)); if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); } return; }
+      const lines = all.map(r => ({ kind: r.kind, refId: r.id, name: r.name, expected: r.qty, compartment: r.comp, status: d.lines[r.ref].status, note: d.lines[r.ref].note }));
+      enqueue({ kind: 'inventory', type: 'Full Rig', vehicleId: vid, completedAt: new Date().toISOString(), notes: d.notes, lines });
+      dropDraft(key);
+      const n = lines.filter(l => l.status !== 'Present').length;
+      toast(n ? 'Saved. ' + plural(n, 'problem') + ' — alert email will be sent.' : 'Saved — everything present.');
+      location.hash = '#/vehicle/' + vid;
+    };
+  };
+  window.scrollTo(0, 0);
+  draw();
+});
+
+/* =====================================================================
+ *  Scan labels
+ * ===================================================================== */
+function resolveCode(text) {
+  const m = String(text || '').toUpperCase().match(/\b([BR])-([0-9A-F]{10})\b/);
+  if (!m) return null;
+  const code = m[1] + '-' + m[2];
+  if (m[1] === 'B') { const b = st().bags.find(x => String(x.Code).toUpperCase() === code); return b ? '#/bag/' + b.BagID : 'unknown'; }
+  const r = st().ropes.find(x => String(x.Code).toUpperCase() === code);
+  return r ? '#/bag/' + r.BagID + '?rope=' + r.RopeID : 'unknown';
+}
+
+function loadScript(src) {
+  return new Promise((res, rej) => { const s = document.createElement('script'); s.src = src; s.onload = res; s.onerror = () => rej(new Error('Could not load ' + src)); document.head.appendChild(s); });
+}
+
+route(/^scan(?:\/(.+))?$/, async (code) => {
+  if (code) {
+    const to = resolveCode(code);
+    if (to && to !== 'unknown') { location.replace(to); return; }
+    toast(to === 'unknown' ? 'That label isn’t on this phone’s list. Sync and try again.' : 'Not a bag or rope label.', 'bad');
+  }
+  setPage('Scan a label', '<div class="scanbox" id="scanbox"><video id="vid" playsinline muted></video><div class="frame"></div><button class="btn small torch" id="torch" hidden>🔦</button></div>' +
+    '<div class="center small muted" id="scanMsg">Starting camera…</div>' +
+    '<form class="card" id="codeForm" style="margin-top:12px"><label class="f"><span>Or type the code under the barcode</span><input name="code" type="text" placeholder="B-1EADE131C9" autocapitalize="characters" autocomplete="off"></label><button class="btn block">Open</button></form>', { back: '#/' });
+  $('#codeForm').onsubmit = e => {
+    e.preventDefault();
+    const c = e.target.code.value.trim().toUpperCase();
+    const to = [c, 'B-' + c, 'R-' + c].map(resolveCode).find(x => x && x !== 'unknown');
+    if (to) location.hash = to; else toast('No bag or rope with that code.', 'bad');
+  };
+  let stream = null, stopped = false, timer = null;
+  S.cleanup = () => { stopped = true; clearTimeout(timer); if (stream) stream.getTracks().forEach(t => t.stop()); };
+  const msg = t => { const m = $('#scanMsg'); if (m) m.textContent = t; };
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { msg('This browser can’t use the camera here. Type the code instead.'); return; }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 } }, audio: false });
+  } catch (e) { msg('Camera not available (' + (e.name === 'NotAllowedError' ? 'permission denied' : e.message) + '). Type the code instead.'); return; }
+  if (stopped) { stream.getTracks().forEach(t => t.stop()); return; }
+  const video = $('#vid'); video.srcObject = stream; await video.play().catch(() => {});
+  const track = stream.getVideoTracks()[0];
+  try {
+    const caps = track.getCapabilities ? track.getCapabilities() : {};
+    if (caps.torch) { const tb = $('#torch'); tb.hidden = false; let on = false; tb.onclick = () => { on = !on; track.applyConstraints({ advanced: [{ torch: on }] }).catch(() => {}); }; }
+  } catch (e) { /* no torch */ }
+  let detector = null;
+  if ('BarcodeDetector' in window) { try { const f = await window.BarcodeDetector.getSupportedFormats(); if (f.includes('qr_code')) detector = new window.BarcodeDetector({ formats: ['qr_code'] }); } catch (e) { /* fall back */ } }
+  if (!detector && !window.jsQR) { try { await loadScript('vendor/jsQR.js'); } catch (e) { msg('Scanner could not load. Type the code instead.'); return; } }
+  msg('Point the camera at a bag or rope label.');
+  const canvas = document.createElement('canvas'); const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const found = text => {
+    const to = resolveCode(text);
+    if (to && to !== 'unknown') { if (navigator.vibrate) navigator.vibrate(60); S.cleanup(); location.hash = to; return true; }
+    msg(to === 'unknown' ? 'That label isn’t on this phone’s list — sync and try again.' : 'That QR code isn’t a bag or rope label.');
+    return false;
+  };
+  const tick = async () => {
+    if (stopped) return;
+    if (video.readyState >= 2 && video.videoWidth) {
+      try {
+        if (detector) { const codes = await detector.detect(video); if (codes.length && found(codes[0].rawValue)) return; }
+        else {
+          const w = Math.min(video.videoWidth, 720), h = Math.round(video.videoHeight * w / video.videoWidth);
+          canvas.width = w; canvas.height = h; ctx.drawImage(video, 0, 0, w, h);
+          const r = window.jsQR(ctx.getImageData(0, 0, w, h).data, w, h, { inversionAttempts: 'dontInvert' });
+          if (r && r.data && found(r.data)) return;
+        }
+      } catch (e) { /* keep trying */ }
+    }
+    timer = setTimeout(tick, 180);
+  };
+  tick();
+});
+
+/* =====================================================================
+ *  Share / install, connection help
+ * ===================================================================== */
+function appBase() { return location.origin + location.pathname.replace(/index\.html$/, ''); }
+function qrSvg(text, cell = 4, margin = 2) { const q = qrcode(0, 'M'); q.addData(text); q.make(); return q.createSvgTag({ cellSize: cell, margin: margin * cell, scalable: true }); }
+
+route(/^share$/, (q) => {
+  const url = CFG.SHARE_URL || appBase();
+  const ios = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  let tab = q.tab || (ios ? 'ios' : 'android');
+  const draw = () => {
+    setPage('Share app', '<div class="card center"><div class="qrbig">' + qrSvg(url) + '</div><div class="small" style="word-break:break-all">' + esc(url) + '</div>' +
+      '<div class="btns" style="margin-top:10px">' + (navigator.share ? '<button class="btn primary" id="shareBtn">Share link</button>' : '') + '<button class="btn" id="copyBtn">Copy link</button></div>' +
+      '<p class="small muted">Let them scan this with their phone camera. Give them the security code separately' + (isAdmin() ? ' (Admin → Settings)' : ' (ask an admin)') + '.</p></div>' +
+      '<div class="tabs"><button data-t="ios" class="' + (tab === 'ios' ? 'on' : '') + '">iPhone</button><button data-t="android" class="' + (tab === 'android' ? 'on' : '') + '">Android</button></div>' +
+      '<div class="card">' + (tab === 'ios' ? '<ol class="steps"><li>Open the link in <b>Safari</b>.</li><li>Tap the <b>Share</b> button (square with arrow).</li><li>Scroll down, tap <b>Add to Home Screen</b> → <b>Add</b>.</li><li>Open the app from the new home-screen icon and sign in <b>while you have signal</b>.</li><li>Leave it open until the top line shows <b>✅ Downloaded</b> — everything is then saved for no-signal use. Always use the home-screen icon; iPhone keeps a separate copy for Safari.</li></ol>'
+        : '<ol class="steps"><li>Open the link in <b>Chrome</b>.</li><li>Tap <b>⋮</b> (top right).</li><li>Tap <b>Install app</b> or <b>Add to Home screen</b> → <b>Install</b>.</li><li>Open the app from the new icon and sign in <b>while you have signal</b>.</li><li>Leave it open until the top line shows <b>✅ Downloaded</b>.</li></ol>') +
+      '<p class="small muted">After the first sign-in, inventories work with no signal and upload by themselves later.</p></div>', { back: S.token ? '#/' : '#/login' });
+    onClick('[data-t]', (e, b) => { tab = b.dataset.t; draw(); });
+    const sb = $('#shareBtn'); if (sb) sb.onclick = () => navigator.share({ title: settings().appName, text: 'Install the ' + settings().appName + ' app:', url }).catch(() => {});
+    $('#copyBtn').onclick = () => { (navigator.clipboard ? navigator.clipboard.writeText(url) : Promise.reject()).then(() => toast('Link copied.')).catch(() => prompt('Copy this link:', url)); };
+  };
+  draw();
+}, true);
+
+route(/^help$/, () => {
+  setPage('Connection help', '<div class="card"><p style="margin-top:0">“Could not reach the server” almost always means a deployment setting, not your signal. Tap the button to test.</p>' +
+    '<div class="small muted" style="word-break:break-all;margin-bottom:10px">Server address in config.js: <b>' + esc(CFG.API_URL || '(empty)') + '</b></div><button class="btn primary block" id="testBtn">Test the server</button><div id="testOut" style="margin-top:12px"></div></div>' +
+    '<div class="card small"><b>Checklist</b><ol class="steps"><li>Deploy → Manage deployments → ✏️: <b>Execute as: Me</b>, <b>Who has access: Anyone</b>.</li><li>After pasting a new Code.gs, run <b>setup</b> in the editor and allow the prompts.</li><li>Saving isn’t publishing: Manage deployments → ✏️ → Version <b>New version</b> → Deploy.</li><li>Code.gs must contain only this app’s code (select all → delete → paste).</li><li>The address must end in <b>/exec</b> (not /dev, not the editor link).</li><li>Some department Wi-Fi blocks script.google.com — try cellular.</li></ol></div>', { back: S.token ? '#/account' : '#/login' });
+  $('#testBtn').onclick = async () => {
+    const out = $('#testOut'); out.innerHTML = '<div class="muted">Testing…</div>';
+    const say = (ok, t) => { out.innerHTML = '<div class="' + (ok ? 'ok-msg' : 'err-msg') + '">' + t + '</div>'; };
+    if (!CFG.API_URL || /XXXXXXXX/.test(CFG.API_URL)) return say(false, 'config.js still has the placeholder address. Paste your Web app URL (ends in /exec) into config.js and re-upload the app.');
+    if (/\/dev(\?|$)/.test(CFG.API_URL)) return say(false, 'The address ends in /dev. Use the <b>/exec</b> Web app URL from Deploy → Manage deployments.');
+    if (!/\/exec(\?|$)/.test(CFG.API_URL)) return say(false, 'The address should end in <b>/exec</b>. Copy the Web app URL from Deploy → Manage deployments.');
+    if (navigator.onLine === false) return say(false, 'This phone is offline. Try again with signal.');
+    try {
+      const res = await fetch(CFG.API_URL, { redirect: 'follow' });
+      const text = await res.text();
+      let j = null; try { j = JSON.parse(text); } catch (e) { /* not json */ }
+      if (j && j.ok && /Dive Team Inventory API/.test(j.service || '')) {
+        try { await api('ping'); say(true, 'The server answered correctly (version ' + esc(j.version) + '). If sign-in still fails, check your email and password.'); }
+        catch (e) { say(false, 'GET works but POST failed: ' + esc(e.message) + '. Re-deploy as a <b>New version</b>.'); }
+      } else if (j && j.ok) say(false, 'That address belongs to a different Apps Script app (' + esc(j.service || 'unknown') + '). Paste this app’s Code.gs, or fix config.js.');
+      else if (/accounts\.google\.com|Sign in/i.test(text)) say(false, '<b>Who has access</b> is not set to <b>Anyone</b>. Deploy → Manage deployments → ✏️ → Who has access: Anyone → Deploy.');
+      else if (/Authorization is required|authorization/i.test(text)) say(false, 'The script needs permission. In the Apps Script editor run <b>setup</b> and approve the prompts, then deploy a New version.');
+      else say(false, 'The server returned an error page. Make sure Code.gs was pasted once (not twice), saved, and deployed as a New version.');
+    } catch (e) {
+      say(false, 'No usable answer (' + esc(e.message) + '). Most often <b>Who has access</b> is not <b>Anyone</b>, the newest permissions were not approved (run setup), or this network blocks script.google.com — try cellular.');
+    }
+  };
+}, true);
+
+/* =====================================================================
+ *  Start
+ * ===================================================================== */
+window.addEventListener('hashchange', render);
+window.addEventListener('online', () => { updatePill(); syncNow(); });
+window.addEventListener('offline', updatePill);
+$('#syncPill').addEventListener('click', () => {
+  if (!S.token) return;
+  if (S.syncError) toast(S.syncError, 'bad');
+  else if (!navigator.onLine) toast(S.queue.length ? plural(S.queue.length, 'change') + ' will upload when you have signal.' : 'Offline — you can keep checking gear.');
+  syncNow();
+});
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') syncNow(); });
+setInterval(() => { if (S.queue.length && navigator.onLine) syncNow(); }, 60000);
+
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || /^localhost$|^127\./.test(location.hostname))) {
+  const hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').then(reg => { if (navigator.onLine) reg.update().catch(() => {}); }).catch(() => {});
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController) toast('App updated — the newest version is saved on this phone.'); });
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  if (S.boot) { $('#appName').textContent = settings().appName; document.title = settings().appName; }
+  updatePill();
+  render().then(() => { if (S.token) syncNow(); });
+});

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Dive Team Inventory</title>
+  <meta name="theme-color" content="#0b3a53">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Dive Inventory">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <button class="back" id="backBtn" aria-label="Back" hidden>‹</button>
+    <div class="titles">
+      <div class="app-name" id="appName">Dive Team Inventory</div>
+      <h1 id="pageTitle"></h1>
+    </div>
+    <button class="pill" id="syncPill" type="button">…</button>
+  </header>
+  <main id="main"><div class="loading">Loading…</div></main>
+  <div id="modalRoot"></div>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <div id="printRoot"></div>
+  <script src="config.js"></script>
+  <script src="vendor/qrcode.js"></script>
+  <script src="app.js"></script>
+  <script src="admin.js"></script>
+  <script src="docs.js"></script>
+</body>
+</html>
