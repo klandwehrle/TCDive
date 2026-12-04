@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.4';
+const APP_BUILD = '1.4.1';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -270,7 +270,7 @@ function formModal({ title, fields = [], values = {}, submit = 'Save', actions =
       const out = {};
       for (const f of fields) {
         if (f.type === 'html') continue;
-        const el = form.elements[f.name];
+        const el = form.querySelector("[name=\"" + f.name + "\"]");
         out[f.name] = f.type === 'checkbox' ? el.checked : el.value.trim();
         if (f.required && !out[f.name]) {
           const m = $('.err-msg', form); m.hidden = false; m.textContent = f.label + ' is required.'; el.focus(); return;

@@ -300,6 +300,11 @@ route(/^admin\/catalog$/, () => {
         items.map(c => '<button class="li" data-cid="' + esc(c.id || '') + '"><div class="grow"><div class="t">' + esc(c.item) + '</div><div class="s">' + (c.gearType ? 'For: ' + esc(c.gearType) : 'Any gear') + '</div></div><span class="chev">›</span></button>').join('') +
         (items.length ? '' : '<div class="empty">No items yet.</div>') + '</div>';
     }).join('') || '<div class="empty card">No brands yet. They’re added as members fill in their gear, or here.</div>';
+    const gearOpts = cur => {
+      const names = Array.from(new Set((S.boot.gearTypes || []).map(t => t.Name).concat((S.boot.myGear || []).map(g => g.Name)))).sort((a, b) => a.localeCompare(b));
+      if (cur && !names.some(n => lcs(n) === lcs(cur))) names.push(cur);
+      return [['', 'Any gear']].concat(names.map(n => [n, n]));
+    };
     const call = async (data, msg) => { if (!needOnline()) return; try { await adminCall('catalogEdit', data, msg); render(); } catch (e) { /* shown */ } };
     onClick('[data-brand]', async (e, btn) => {
       const b = btn.dataset.brand;
@@ -310,13 +315,13 @@ route(/^admin\/catalog$/, () => {
       if (r.to !== b) call({ op: 'renameBrand', from: b, to: r.to }, 'Brand renamed.');
     });
     onClick('[data-addi]', async (e, btn) => {
-      const r = await formModal({ title: 'Add item to ' + btn.dataset.addi, submit: 'Add', fields: [{ name: 'item', label: 'Item / model', required: true }, { name: 'gearType', label: 'For which gear (optional)', placeholder: 'e.g. Fins, BCD, Dive Mask', help: 'When set, it’s offered first for that kind of gear.' }] });
+      const r = await formModal({ title: 'Add item to ' + btn.dataset.addi, submit: 'Add', fields: [{ name: 'item', label: 'Item / model', required: true }, { name: 'gearType', label: 'For which gear', type: 'select', options: gearOpts(''), help: 'Members only see this model on that kind of gear. “Any gear” shows it on every item.' }] });
       if (r) call({ op: 'add', brand: btn.dataset.addi, item: r.item, gearType: r.gearType }, 'Item added.');
     });
     onClick('[data-cid]', async (e, btn) => {
       const c = catalog().find(x => x.id === btn.dataset.cid); if (!c) return;
       const r = await formModal({ title: c.brand + ' — ' + c.item, intro: 'Renaming also updates every member’s gear that uses this item.', values: { to: c.item, gearType: c.gearType },
-        fields: [{ name: 'to', label: 'Item / model', required: true }, { name: 'gearType', label: 'For which gear (optional)' }], actions: [{ label: 'Remove from list', value: 'remove', danger: true }] });
+        fields: [{ name: 'to', label: 'Item / model', required: true }, { name: 'gearType', label: 'For which gear', type: 'select', options: gearOpts(c.gearType) }], actions: [{ label: 'Remove from list', value: 'remove', danger: true }] });
       if (!r) return;
       if (r._action === 'remove') { call({ op: 'removeItem', id: c.id }, 'Removed.'); return; }
       call({ op: 'renameItem', id: c.id, to: r.to, gearType: r.gearType }, 'Saved.');
