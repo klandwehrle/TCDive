@@ -78,7 +78,7 @@ route(/^admin$/, () => {
     '<a class="li" href="#/admin/gearlist"><div class="grow"><div class="t">Personal gear list</div><div class="s">Categories and items every member gets</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/admin/catalog"><div class="grow"><div class="t">Brands &amp; items</div><div class="s">Fix typos, merge or remove brands and models</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/reports/completion"><div class="grow"><div class="t">Inventory completion &amp; assignments</div><div class="s">Who’s done, who isn’t; which categories each member has</div></div><span class="chev">›</span></a>' +
-    '<a class="li" href="#/admin/users"><div class="grow"><div class="t">Members</div><div class="s">Open a member’s gear, disable accounts, temporary passwords</div></div><span class="chev">›</span></a>' +
+    '<a class="li" href="#/admin/users"><div class="grow"><div class="t">Members</div><div class="s">Add members, open their gear, disable accounts, temporary passwords</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/admin/labels"><div class="grow"><div class="t">Print barcode labels</div><div class="s">QR labels for bags and ropes</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/admin/settings"><div class="grow"><div class="t">Settings</div><div class="s">Security code, alert emails, owners, rope types</div></div><span class="chev">›</span></a></div>', { back: '#/', refreshable: true });
   $('#addAg').onclick = async () => {
@@ -342,29 +342,79 @@ route(/^admin\/users$/, async () => {
   if (!adminGuard()) return;
   setPage('Members', '<div class="loading">Loading members…</div>', { back: '#/admin' });
   let users;
-  try { users = (await api('users')).users; } catch (e) { setPage('Members', '<div class="err-msg">' + esc(e.message) + '</div>', { back: '#/admin' }); return; }
+  const load = async () => { users = (await api('users')).users; };
+  try { await load(); } catch (e) { setPage('Members', '<div class="err-msg">' + esc(e.message) + '</div>', { back: '#/admin' }); return; }
+  const reload = async () => { try { await load(); S.boot.members = users.filter(x => x.active).map(x => ({ email: x.email, name: x.name })); } catch (e) { /* keep list */ } page(); };
   const draw = (filter = '') => {
     const f = filter.toLowerCase();
     const shown = users.filter(u => !f || (u.name + ' ' + u.email).toLowerCase().includes(f));
-    $('#ulist').innerHTML = shown.map(u => '<div class="li static"><div class="grow"><div class="t">' + esc(u.name) + (u.isAdmin ? ' <span class="chip">' + esc(u.role || 'Admin') + '</span>' : '') + (u.active ? '' : ' <span class="chip bad">Disabled</span>') + '</div><div class="s">' + esc(u.email) + (u.lastLogin ? ' · last sign-in ' + fmtDate(u.lastLogin) : '') + '</div></div>' +
-      '<a class="btn small" href="#/personal?m=' + encodeURIComponent(u.email) + '">Gear</a><button class="btn small" data-u="' + esc(u.email) + '">⋯</button></div>').join('') || '<div class="empty">No members.</div>';
+    $('#ulist').innerHTML = shown.map(u => '<div class="li static"><div class="grow"><div class="t">' + esc(u.name) + (u.isAdmin ? ' <span class="chip">' + esc(u.role || 'Admin') + '</span>' : '') +
+      (!u.active ? ' <span class="chip bad">Disabled</span>' : u.pending ? ' <span class="chip warn">Not signed up yet</span>' : '') + '</div><div class="s">' + esc(u.email) +
+      (u.lastLogin ? ' · last sign-in ' + fmtDate(u.lastLogin) : u.pending ? ' · added ' + fmtDate(u.created) : '') + '</div></div>' +
+      '<a class="btn small" href="#/personal?m=' + encodeURIComponent(u.email) + '&reload=1">Gear</a><button class="btn small" data-u="' + esc(u.email) + '">⋯</button></div>').join('') || '<div class="empty">No members.</div>';
     onClick('[data-u]', async (e, b) => {
       const u = users.find(x => x.email === b.dataset.u);
-      const r = await formModal({ title: u.name, intro: esc(u.email) + '<br>Admins and Leads are set in the sheet’s <b>Admins</b> tab.', values: { first: u.first, last: u.last, active: u.active },
-        fields: [{ name: 'first', label: 'First name', required: true }, { name: 'last', label: 'Last name', required: true }, { name: 'active', label: 'Account active (can sign in)', type: 'checkbox' }],
-        actions: [{ label: 'Set temporary password', value: 'pw' }] });
+      const fields = [{ name: 'first', label: 'First name', required: true }, { name: 'last', label: 'Last name', required: true }]
+        .concat(u.pending ? [{ name: 'newEmail', label: 'Email', type: 'email', required: true, help: 'Can be changed until they create their account.' }] : [])
+        .concat([{ name: 'active', label: u.pending ? 'Allowed to create an account' : 'Account active (can sign in)', type: 'checkbox' }]);
+      const r = await formModal({ title: u.name, values: { first: u.first, last: u.last, active: u.active, newEmail: u.email },
+        intro: (u.pending ? 'Hasn’t created an account yet. When they do, they confirm the spelling of their name and choose a password. You can set up their gear now.' : esc(u.email)) +
+          '<br>Admins and Leads are set in the sheet’s <b>Admins</b> tab.',
+        fields, actions: u.pending ? [] : [{ label: 'Set temporary password', value: 'pw' }] });
       if (!r || !needOnline()) return;
       if (r._action === 'pw') {
         const p = await formModal({ title: 'Temporary password for ' + u.name, intro: 'They sign in with it, then must choose their own.', submit: 'Set password', fields: [{ name: 'password', label: 'Temporary password (6+ characters)', required: true, autocomplete: 'off' }] });
         if (p) { try { await api('tempPassword', { email: u.email, password: p.password }); toast('Temporary password set. Tell ' + u.first + ' in person or by phone.'); } catch (err) { toast(err.message, 'bad'); } }
         return;
       }
-      try { await api('userUpdate', { email: u.email, first: r.first, last: r.last, active: r.active }); Object.assign(u, { first: r.first, last: r.last, name: r.first + ' ' + r.last, active: r.active }); toast('Saved.'); draw($('#usearch').value); } catch (err) { toast(err.message, 'bad'); }
+      try {
+        await api('userUpdate', { email: u.email, first: r.first, last: r.last, active: r.active, newEmail: u.pending ? r.newEmail : '' });
+        toast('Saved.'); S.memberView = null; reload();
+      } catch (err) { toast(err.message, 'bad'); }
     });
   };
-  setPage('Members', '<input type="search" id="usearch" placeholder="Search name or email" style="margin-bottom:10px"><div class="list" id="ulist"></div><p class="small muted">' + plural(users.filter(u => u.active).length, 'active member') + '. New members create their own account with the security code (Admin → Settings).</p>', { back: '#/admin' });
-  $('#usearch').oninput = e => draw(e.target.value);
-  draw();
+  const page = () => {
+    const pending = users.filter(u => u.pending && u.active).length;
+    setPage('Members', '<div class="btns" style="margin-bottom:10px"><button class="btn primary" id="addMember">+ Add member</button><button class="btn" id="bulkMembers">Add several</button></div>' +
+      '<input type="search" id="usearch" placeholder="Search name or email" style="margin-bottom:10px"><div class="list" id="ulist"></div>' +
+      '<p class="small muted">' + plural(users.filter(u => u.active && !u.pending).length, 'member') + ' signed up' + (pending ? ', ' + pending + ' added but not signed up yet' : '') +
+      '. Added members get their gear list right away, so you can assign categories (Reports → Inventory completion) and fill in details before they sign up. ' +
+      'They then tap “Create an account” with the same email and the security code (Admin → Settings).</p>', { back: '#/admin' });
+    $('#usearch').oninput = e => draw(e.target.value);
+    $('#addMember').onclick = async () => {
+      if (!needOnline()) return;
+      const r = await formModal({ title: 'Add member', submit: 'Add', intro: 'Use the email they’ll sign up with (their agency email).',
+        fields: [{ name: 'first', label: 'First name', required: true }, { name: 'last', label: 'Last name', required: true }, { name: 'email', label: 'Email', type: 'email', required: true, autocomplete: 'off' }] });
+      if (!r) return;
+      try { await api('addMembers', { members: [r] }); toast(r.first + ' added.'); await reload(); } catch (err) { toast(err.message, 'bad'); }
+    };
+    $('#bulkMembers').onclick = async () => {
+      if (!needOnline()) return;
+      const r = await formModal({ title: 'Add several members', submit: 'Add all', fields: [{ name: 'lines', label: 'One per line: First Last, email', type: 'textarea', rows: 8,
+        help: 'e.g.<br>Sam Diver, sdiver@agency.gov<br>Jo Ann Smith, jsmith@agency.gov (everything before the last word is the first name)<br>You can paste two or three columns straight from a spreadsheet.' }] });
+      if (!r) return;
+      const members = [], bad = [];
+      r.lines.split(/\r?\n/).map(l => l.trim()).filter(Boolean).forEach(l => {
+        const parts = l.split(/\s*[,\t;]\s*/).filter(Boolean);
+        const email = parts.find(x => /@/.test(x)) || '';
+        const nameBits = parts.filter(x => x !== email);
+        let first = '', last = '';
+        if (nameBits.length >= 2) { first = nameBits[0]; last = nameBits.slice(1).join(' '); }
+        else if (nameBits.length === 1) { const w = nameBits[0].split(/\s+/); last = w.pop() || ''; first = w.join(' '); }
+        if (!email || !first || !last) bad.push(l); else members.push({ first, last, email });
+      });
+      if (!members.length) { toast('Nothing to add — use “First Last, email” on each line.', 'bad'); return; }
+      try {
+        const x = await api('addMembers', { members });
+        const skipped = x.skipped.concat(bad.map(l => l + ' — couldn’t read'));
+        await reload();
+        if (skipped.length) await formModal({ title: 'Added ' + x.added + ' of ' + (members.length + bad.length), submit: '', intro: 'Not added:<br>' + skipped.map(esc).join('<br>') });
+        else toast('Added ' + plural(x.added, 'member') + '.');
+      } catch (err) { toast(err.message, 'bad'); }
+    };
+    draw();
+  };
+  page();
 });
 
 /* ---------- settings ---------- */
@@ -377,6 +427,7 @@ route(/^admin\/settings$/, async () => {
   setPage('Settings', '<form class="card" id="setForm"><div class="err-msg" hidden></div>' +
     '<label class="f"><span>App name</span><input name="APP_NAME" type="text" value="' + esc(s.APP_NAME) + '"></label>' +
     '<label class="f"><span>Security code for new accounts</span><input name="SIGNUP_CODE" type="text" value="' + esc(s.SIGNUP_CODE) + '" autocomplete="off"><div class="help">Changing it doesn’t affect existing accounts.</div></label>' +
+    '<label class="f"><span>Who can create an account</span><select name="INVITE_ONLY"><option value="No"' + (s.INVITE_ONLY !== 'Yes' ? ' selected' : '') + '>Anyone with the security code</option><option value="Yes"' + (s.INVITE_ONLY === 'Yes' ? ' selected' : '') + '>Only members an admin has added (and the security code)</option></select><div class="help">Add members in Admin → Members.</div></label>' +
     '<label class="f"><span>Alert emails</span><select name="ALERTS_ON"><option value="Yes"' + (s.ALERTS_ON !== 'No' ? ' selected' : '') + '>On — email when anything is missing or damaged</option><option value="No"' + (s.ALERTS_ON === 'No' ? ' selected' : '') + '>Off</option></select></label>' +
     '<label class="f"><span>Personal gear owners</span><input name="OWNERS" type="text" value="' + esc(s.OWNERS) + '"><div class="help">Comma separated. Leads whose Agency in the Admins tab matches an owner (or “All”) get personal-gear alerts for that owner’s gear.</div></label>' +
     '<label class="f"><span>Rope types</span><input name="ROPE_TYPES" type="text" value="' + esc(s.ROPE_TYPES) + '"></label>' +
@@ -606,7 +657,7 @@ route(/^reports\/completion$/, async () => {
       '<div class="stats"><div class="stat"><b style="color:var(--good)">' + all + '</b><span>of ' + ms.length + ' members fully complete</span></div>' +
       '<div class="stat"><b style="color:var(--warn)">' + (ms.length - all) + '</b><span>not complete</span></div></div>' +
       '<div class="cgwrap"><table class="cg"><thead><tr><th class="cg-name">Member</th>' + specs.map(sp => '<th>' + esc(sp.name) + '</th>').join('') + '</tr></thead><tbody>' +
-      ms.map(m => '<tr><th class="cg-name"><a href="#/personal?m=' + encodeURIComponent(m.email) + '">' + esc(m.name) + '</a>' + (m.allComplete ? ' <span class="chip good">All done</span>' : '') + '</th>' + specs.map(sp => cellHtml(m, sp)).join('') + '</tr>').join('') +
+      ms.map(m => '<tr><th class="cg-name"><a href="#/personal?m=' + encodeURIComponent(m.email) + '">' + esc(m.name) + '</a>' + (m.pending ? '<div class="tiny muted" style="font-weight:400">not signed up yet</div>' : '') + (m.allComplete ? ' <span class="chip good">All done</span>' : '') + '</th>' + specs.map(sp => cellHtml(m, sp)).join('') + '</tr>').join('') +
       '</tbody></table></div>' + (ms.length ? '' : '<div class="empty card">No members yet.</div>') +
       '<p class="small muted noprint">Tap a cell to open that member’s gear or to assign / unassign the category.</p>' +
       '<div class="btns noprint" style="margin-top:6px"><button class="btn primary" id="cgEmail"' + (some ? '' : ' disabled') + '>✉️ Email completed inventories (PDF)</button><button class="btn" id="cgPrint">Print this table</button></div>',

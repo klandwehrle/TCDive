@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.4.1';
+const APP_BUILD = '1.5';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -359,35 +359,107 @@ async function render() {
 /* =====================================================================
  *  Sign in / account
  * ===================================================================== */
+/** Return / Enter / Go in a text field: jump to the next empty field, or submit when everything is filled in.
+ *  Done explicitly because phone keyboards and password autofill don't always trigger the browser's own submit. */
+function submitOnEnter(form) {
+  form.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' || e.isComposing || !e.target.matches('input:not([type=checkbox]):not([type=file])')) return;
+    const combo = e.target.closest('.combo');
+    if (combo && !combo.querySelector('.combo-list').hidden) return; // picking from a list
+    e.preventDefault();
+    const fields = $$('input:not([type=hidden]):not([type=checkbox]):not([disabled]):not([readonly])', form).filter(el => el.offsetParent !== null);
+    const next = fields.slice(fields.indexOf(e.target) + 1).find(el => !el.value);
+    if (next) next.focus();
+    else if (form.requestSubmit) form.requestSubmit(); else form.querySelector('[type=submit]').click();
+  });
+}
+
+function authShell(title, body, foot) {
+  setPage(title, '<div class="auth"><div class="logo">🤿</div><h2>' + esc(settings().appName) + '</h2>' + body +
+    '<p class="center">' + foot + '</p><p class="center small"><a href="#/help">Connection help</a> · <a href="#/share">Install on phone</a></p></div>');
+}
+
+async function finishSignIn(r) {
+  S.token = r.token; store.set('token', S.token);
+  await refreshBoot(false);
+  const after = store.get('afterLogin', ''); store.del('afterLogin');
+  const target = r.mustChange ? '#/account?force=1' : (after || '#/');
+  if (location.hash !== target) location.hash = target; else render();
+}
+
+function busy(form, on, label) {
+  const btn = $('button[type=submit]', form);
+  btn.disabled = on; btn.textContent = on ? 'Please wait…' : label;
+}
+function showErr(form, msg) { const m = $('.err-msg', form); m.hidden = !msg; m.innerHTML = msg || ''; }
+
 function viewLogin(mode) {
-  const signup = mode === 'signup';
-  setPage(signup ? 'Create an account' : 'Sign in', '<div class="auth"><div class="logo">🤿</div><h2>' + esc(settings().appName) + '</h2>' +
-    '<form class="card" id="authForm" novalidate><div class="err-msg" hidden></div>' +
-    (signup ? '<div class="row"><label class="f grow"><span>First name</span><input name="first" type="text" autocomplete="given-name"></label><label class="f grow"><span>Last name</span><input name="last" type="text" autocomplete="family-name"></label></div>' : '') +
-    '<label class="f"><span>Email' + (signup ? ' (use your agency email)' : '') + '</span><input name="email" type="email" autocomplete="username" inputmode="email"></label>' +
-    '<label class="f"><span>Password</span><input name="password" type="password" autocomplete="' + (signup ? 'new-password' : 'current-password') + '"></label>' +
-    (signup ? '<label class="f"><span>Security code</span><input name="code" type="text" autocapitalize="characters" autocomplete="off"><div class="help">Ask a team admin for the code.</div></label>' : '') +
-    '<button class="btn primary block" type="submit">' + (signup ? 'Create account' : 'Sign in') + '</button></form>' +
-    '<p class="center">' + (signup ? '<a href="#/login">I already have an account</a>' : '<a href="#/signup">Create an account</a>') + '</p>' +
-    '<p class="center small"><a href="#/help">Connection help</a> · <a href="#/share">Install on phone</a></p></div>', { noVersion: false });
+  if (mode === 'signup') return viewSignup();
+  const pre = store.get('loginEmail', '');
+  authShell('Sign in', '<form class="card" id="authForm" action="#" novalidate><div class="err-msg" hidden></div>' +
+    '<label class="f"><span>Email</span><input name="email" type="email" autocomplete="username" inputmode="email" autocapitalize="off" enterkeyhint="next" value="' + esc(pre) + '"></label>' +
+    '<label class="f"><span>Password</span><input name="password" type="password" autocomplete="current-password" enterkeyhint="go"></label>' +
+    '<button class="btn primary block" type="submit">Sign in</button></form>', '<a href="#/signup">Create an account</a>');
   const f = $('#authForm');
+  submitOnEnter(f);
   f.onsubmit = async e => {
     e.preventDefault();
     const d = Object.fromEntries(new FormData(f).entries());
-    const m = $('.err-msg', f); m.hidden = true;
-    const btn = $('button[type=submit]', f); btn.disabled = true; btn.textContent = 'Please wait…';
-    try {
-      const r = await api(signup ? 'signup' : 'login', d);
-      S.token = r.token; store.set('token', S.token);
-      await refreshBoot(false);
-      const after = store.get('afterLogin', ''); store.del('afterLogin');
-      const target = r.mustChange ? '#/account?force=1' : (after || '#/');
-      if (location.hash !== target) location.hash = target; else render();
-    } catch (err) {
-      m.hidden = false; m.textContent = err.message;
-      btn.disabled = false; btn.textContent = signup ? 'Create account' : 'Sign in';
+    if (!d.email.trim() || !d.password) { showErr(f, 'Enter your email and password.'); return; }
+    showErr(f, ''); busy(f, true);
+    try { store.set('loginEmail', d.email.trim()); await finishSignIn(await api('login', d)); }
+    catch (err) {
+      showErr(f, esc(err.message) + (err.code === 'NOT_SIGNED_UP' ? '<div style="margin-top:8px"><a class="btn small primary" href="#/signup">Create your account</a></div>' : ''));
+      busy(f, false, 'Sign in');
     }
   };
+}
+
+/** Create an account in two steps: (1) email + security code, (2) check name, choose password. */
+function viewSignup() {
+  let email = store.get('loginEmail', ''), code = '';
+  const step1 = () => {
+    authShell('Create an account', '<form class="card" id="authForm" action="#" novalidate><div class="err-msg" hidden></div>' +
+      '<label class="f"><span>Email (use your agency email)</span><input name="email" type="email" autocomplete="username" inputmode="email" autocapitalize="off" enterkeyhint="next" value="' + esc(email) + '"></label>' +
+      '<label class="f"><span>Security code</span><input name="code" type="text" autocapitalize="characters" autocomplete="off" enterkeyhint="go" value="' + esc(code) + '"><div class="help">Ask a team admin for the code.</div></label>' +
+      '<button class="btn primary block" type="submit">Continue</button></form>', '<a href="#/login">I already have an account</a>');
+    const f = $('#authForm');
+    submitOnEnter(f);
+    f.onsubmit = async e => {
+      e.preventDefault();
+      email = f.elements.email.value.trim(); code = f.elements.code.value.trim();
+      if (!email || !code) { showErr(f, 'Enter your email and the security code.'); return; }
+      showErr(f, ''); busy(f, true);
+      try { step2(await api('signupCheck', { email, code })); }
+      catch (err) { showErr(f, esc(err.message)); busy(f, false, 'Continue'); }
+    };
+  };
+  const step2 = info => {
+    authShell('Create an account', '<form class="card" id="authForm" action="#" novalidate><div class="err-msg" hidden></div>' +
+      (info.invited ? '<div class="ok-msg">You’re on the team list. <b>Check the spelling of your name</b> and fix it if needed — it’s used on your gear records.</div>'
+        : '<div class="ok-msg">Enter your name exactly as it should appear on your gear records.</div>') +
+      '<div class="kv small" style="margin-bottom:12px"><span class="muted">Email</span><b style="word-break:break-all">' + esc(email.toLowerCase()) + '</b></div>' +
+      '<div class="row"><label class="f grow"><span>First name</span><input name="first" type="text" autocomplete="given-name" enterkeyhint="next" value="' + esc(info.first || '') + '"></label>' +
+      '<label class="f grow"><span>Last name</span><input name="last" type="text" autocomplete="family-name" enterkeyhint="next" value="' + esc(info.last || '') + '"></label></div>' +
+      '<label class="f"><span>Choose a password (6+ characters)</span><input name="password" type="password" autocomplete="new-password" enterkeyhint="next"></label>' +
+      '<label class="f"><span>Type the password again</span><input name="password2" type="password" autocomplete="new-password" enterkeyhint="go"></label>' +
+      '<button class="btn primary block" type="submit">Create account</button></form>', '<button class="linkbtn" id="backStep">‹ Wrong email? Go back</button>');
+    $('#backStep').onclick = step1;
+    const f = $('#authForm');
+    submitOnEnter(f);
+    const pw = f.elements.password; if (info.invited) pw.focus(); else f.elements.first.focus();
+    f.onsubmit = async e => {
+      e.preventDefault();
+      const d = { email, code, first: f.elements.first.value.trim(), last: f.elements.last.value.trim(), password: f.elements.password.value };
+      if (!d.first || !d.last) { showErr(f, 'Enter your first and last name.'); return; }
+      if (d.password.length < 6) { showErr(f, 'Password must be at least 6 characters.'); return; }
+      if (d.password !== f.elements.password2.value) { showErr(f, 'The two passwords don’t match.'); f.elements.password2.focus(); return; }
+      showErr(f, ''); busy(f, true);
+      try { store.set('loginEmail', email); await finishSignIn(await api('signup', d)); }
+      catch (err) { showErr(f, esc(err.message)); busy(f, false, 'Create account'); }
+    };
+  };
+  step1();
 }
 route(/^login$/, () => S.token ? (location.hash = '#/') : viewLogin(), true);
 route(/^signup$/, () => S.token ? (location.hash = '#/') : viewLogin('signup'), true);
@@ -410,6 +482,7 @@ route(/^account$/, (q) => {
     '<label class="f"><span>New password</span><input name="newPassword" type="password" autocomplete="new-password"></label><button class="btn primary block">Change password</button></form>' +
     (S.failed.length ? '<div class="card"><h2>Changes that could not be saved</h2>' + S.failed.map(f => '<div class="small" style="margin-bottom:6px">' + esc(fmtDT(f.at)) + ' — ' + esc(f.error) + '</div>').join('') + '<button class="btn small" id="clrFailed">Clear list</button></div>' : '') +
     '<div class="btns"><a class="btn" href="#/offline">Offline status</a><a class="btn" href="#/help">Connection help</a><button class="btn danger" id="signOut">Sign out</button></div>', { back: force ? '' : '#/' });
+  submitOnEnter($('#pwForm'));
   $('#pwForm').onsubmit = async e => {
     e.preventDefault();
     const d = Object.fromEntries(new FormData(e.target).entries());
