@@ -65,20 +65,61 @@ async function syncDocs(force, onProgress) {
 function afterBootRefresh() { autoDownload(); }
 
 /* ---------- Documents list ---------- */
+const docCat = d => (d.category || 'General').trim() || 'General';
+const docCats = () => Array.from(new Set(documents().map(docCat))).sort((a, b) => a.localeCompare(b));
+const catHash = c => '#/docs/c/' + encodeURIComponent(c);
+
+/** Category pick list with "+ New category…" (a text box appears when chosen). */
+function categoryFields(current) {
+  const cats = docCats();
+  const opts = cats.map(c => [c, c]).concat([['__new', '+ New category…']]);
+  return [{ name: 'category', label: 'Category', type: 'select', options: opts, value: current && cats.includes(current) ? current : (cats[0] || '__new') },
+    { name: 'newCategory', label: 'New category name', placeholder: 'e.g. SOPs, Manuals, Dive tables' }];
+}
+function wireCategory(form) {
+  const sel = form.querySelector('[name=category]'), box = form.querySelector('[name=newCategory]').closest('label');
+  const sync = () => { box.style.display = sel.value === '__new' ? '' : 'none'; if (sel.value === '__new' && document.activeElement === sel) box.querySelector('input').focus(); };
+  sel.addEventListener('change', sync); sync();
+}
+/** The chosen category, or '' (after showing an error) if "New category" was picked but left blank. */
+function pickedCategory(form) {
+  const sel = form.querySelector('[name=category]').value;
+  if (sel !== '__new') return sel;
+  const typed = form.querySelector('[name=newCategory]').value.trim();
+  if (!typed) { toast('Type a name for the new category.', 'bad'); form.querySelector('[name=newCategory]').focus(); return ''; }
+  return docCats().find(c => c.toLowerCase() === typed.toLowerCase()) || typed; // reuse an existing one if only the capitals differ
+}
+/** Wraps a form's submit so the category is checked first; the result lands in form.dataset.cat. */
+function guardCategory(form, extraCheck) {
+  wireCategory(form);
+  const orig = form.onsubmit;
+  form.onsubmit = e => {
+    if (extraCheck && !extraCheck(e)) return;
+    const c = pickedCategory(form);
+    if (!c) { e.preventDefault(); return; }
+    form.dataset.cat = c; window.__docCat = c; orig(e);
+  };
+}
+
+function docStatusChip(have, d) {
+  return have[d.id] === d.version ? '<span class="chip good">On phone</span>' : have[d.id] ? '<span class="chip warn">Update</span>' : '<span class="chip">Not saved</span>';
+}
+
+/* ---------- Documents: categories ---------- */
 route(/^docs$/, async () => {
   const have = await savedDocs();
   const list = documents();
-  const cats = Array.from(new Set(list.map(d => d.category || 'General')));
+  const cats = docCats();
   const missing = list.filter(d => have[d.id] !== d.version);
   setPage('Documents', (isAdmin() ? '<div class="btns" style="margin-bottom:12px"><button class="btn primary" id="upDoc">+ Upload PDF</button></div>' : '') +
     (list.length ? '<div class="card small">' + (missing.length ? '<b>' + missing.length + ' of ' + list.length + '</b> not saved on this phone yet. <button class="linkbtn" id="dlAll">Download all</button>' :
       '✓ All ' + plural(list.length, 'document') + ' are saved on this phone and open without signal.') + '</div>' : '') +
-    cats.map(cat => '<div class="section-title">' + esc(cat) + '</div><div class="list">' + list.filter(d => (d.category || 'General') === cat).map(d =>
-      '<div class="li static"><a class="grow" style="text-decoration:none;color:inherit" href="#/doc/' + encodeURIComponent(d.id) + '"><div class="t">📄 ' + esc(d.title) + '</div><div class="s">' +
-      (d.description ? esc(d.description) + ' · ' : '') + fmtSize(d.size) + ' · updated ' + fmtDate(d.updated) + '</div></a>' +
-      (have[d.id] === d.version ? '<span class="chip good">On phone</span>' : have[d.id] ? '<span class="chip warn">Update</span>' : '<span class="chip">Not saved</span>') +
-      (isAdmin() ? '<button class="btn small" data-docmenu="' + esc(d.id) + '">⋯</button>' : '') + '</div>').join('') + '</div>').join('') +
-    (list.length ? '' : '<div class="empty card">No documents yet.' + (isAdmin() ? ' Upload SOPs, manuals, checklists or dive tables as PDFs.' : '') + '</div>'),
+    (cats.length ? '<div class="list">' + cats.map(cat => {
+      const ds = list.filter(d => docCat(d) === cat);
+      const notSaved = ds.filter(d => have[d.id] !== d.version).length;
+      return '<a class="li" href="' + catHash(cat) + '"><span style="font-size:22px">📁</span><div class="grow"><div class="t">' + esc(cat) + '</div><div class="s">' + plural(ds.length, 'document') + '</div></div>' +
+        (notSaved ? '<span class="chip">' + notSaved + ' not saved</span>' : '<span class="chip good">On phone</span>') + '<span class="chev">›</span></a>';
+    }).join('') + '</div>' : '<div class="empty card">No documents yet.' + (isAdmin() ? ' Upload SOPs, manuals, checklists or dive tables as PDFs.' : '') + '</div>'),
   { back: '#/', refreshable: true });
   const dl = $('#dlAll');
   if (dl) dl.onclick = async () => {
@@ -89,12 +130,40 @@ route(/^docs$/, async () => {
     render();
   };
   const up = $('#upDoc');
-  if (up) up.onclick = () => uploadDocFlow();
+  if (up) up.onclick = () => uploadDocFlow(null, '');
+});
+
+/* ---------- Documents in one category ---------- */
+route(/^docs\/c\/(.+)$/, async (cat) => {
+  const have = await savedDocs();
+  const list = documents().filter(d => docCat(d) === cat);
+  if (!list.length) { location.replace('#/docs'); return; }
+  setPage(cat, (isAdmin() ? '<div class="btns" style="margin-bottom:12px"><button class="btn primary" id="upDoc">+ Upload PDF here</button><button class="btn" id="renCat">Rename category</button></div>' : '') +
+    '<div class="list">' + list.map(d =>
+      '<div class="li static"><a class="grow" style="text-decoration:none;color:inherit" href="#/doc/' + encodeURIComponent(d.id) + '"><div class="t">📄 ' + esc(d.title) + '</div><div class="s">' +
+      (d.description ? esc(d.description) + ' · ' : '') + fmtSize(d.size) + ' · updated ' + fmtDate(d.updated) + '</div></a>' + docStatusChip(have, d) +
+      (isAdmin() ? '<button class="btn small" data-docmenu="' + esc(d.id) + '">⋯</button>' : '') + '</div>').join('') + '</div>',
+  { back: '#/docs', refreshable: true });
+  const up = $('#upDoc');
+  if (up) up.onclick = () => uploadDocFlow(null, cat);
+  const rc = $('#renCat');
+  if (rc) rc.onclick = async () => {
+    const r = await formModal({ title: 'Rename category', values: { name: cat }, intro: 'Applies to all ' + plural(list.length, 'document') + ' in it. Use an existing category’s name to merge them.',
+      fields: [{ name: 'name', label: 'Category name', required: true }] });
+    if (!r || !needOnline() || r.name === cat) return;
+    const to = docCats().find(c => c !== cat && c.toLowerCase() === r.name.toLowerCase()) || r.name; // merge into another existing category
+    try {
+      for (const d of list) await api('docSave', { id: d.id, category: to });
+      await refreshBoot(false); toast('Category renamed.'); location.replace(catHash(to));
+    } catch (err) { toast(err.message, 'bad'); }
+  };
   onClick('[data-docmenu]', async (e, b) => {
     const d = list.find(x => x.id === b.dataset.docmenu);
-    const r = await formModal({ title: d.title, values: d, intro: esc(d.fileName) + ' · ' + fmtSize(d.size) + ' · version ' + d.version,
-      fields: [{ name: 'title', label: 'Title', required: true }, { name: 'category', label: 'Category', placeholder: 'e.g. SOPs, Manuals, Dive tables' }, { name: 'description', label: 'Description', type: 'textarea', rows: 2 }],
-      actions: [{ label: 'Replace PDF', value: 'replace' }, { label: 'Remove', value: 'remove', danger: true }] });
+    const r = await formModal({ title: d.title, values: { title: d.title, description: d.description }, intro: esc(d.fileName) + ' · ' + fmtSize(d.size) + ' · version ' + d.version,
+      fields: [{ name: 'title', label: 'Title', required: true }].concat(categoryFields(docCat(d)), [{ name: 'description', label: 'Description', type: 'textarea', rows: 2 }]),
+      actions: [{ label: 'Replace PDF', value: 'replace' }, { label: 'Remove', value: 'remove', danger: true }],
+      onOpen: form => guardCategory(form) });
+    const newCat = window.__docCat; window.__docCat = null;
     if (!r || !needOnline()) return;
     if (r._action === 'replace') return uploadDocFlow(d);
     if (r._action === 'remove') {
@@ -102,7 +171,7 @@ route(/^docs$/, async () => {
       try { await adminCall('docRemove', { id: d.id }, 'Removed.'); await syncDocs(true); render(); } catch (err) { /* shown */ }
       return;
     }
-    try { await adminCall('docSave', { id: d.id, title: r.title, category: r.category, description: r.description }, 'Saved.'); render(); } catch (err) { /* shown */ }
+    try { await adminCall('docSave', { id: d.id, title: r.title, category: newCat || docCat(d), description: r.description }, 'Saved.'); render(); } catch (err) { /* shown */ }
   });
 });
 
@@ -115,27 +184,25 @@ function readFileB64(file) {
   });
 }
 
-async function uploadDocFlow(existing) {
+async function uploadDocFlow(existing, inCat) {
   if (!needOnline()) return;
-  const cats = Array.from(new Set(documents().map(d => d.category).filter(Boolean)));
+  window.__docCat = null;
   const v = await formModal({
     title: existing ? 'Replace ' + existing.title : 'Upload a PDF', submit: 'Upload',
     intro: existing ? 'Everyone’s phone downloads the new version at their next sync.' : 'Members can open it in the app, even with no signal. Max 25 MB.',
     fields: [{ type: 'html', html: '<label class="f"><span>PDF file *</span><input type="file" id="docFile" accept="application/pdf,.pdf"></label>' }]
-      .concat(existing ? [] : [{ name: 'title', label: 'Title', required: true, placeholder: 'e.g. Dive Team SOP' },
-        { name: 'category', label: 'Category', placeholder: cats.length ? cats.join(', ') : 'e.g. SOPs, Manuals, Dive tables', help: cats.length ? 'Existing: ' + esc(cats.join(', ')) : '' },
-        { name: 'description', label: 'Description', type: 'textarea', rows: 2 }]),
+      .concat(existing ? [] : [{ name: 'title', label: 'Title', required: true, placeholder: 'e.g. Dive Team SOP' }]
+        .concat(categoryFields(inCat), [{ name: 'description', label: 'Description', type: 'textarea', rows: 2 }])),
     onOpen: form => {
       const fi = $('#docFile', form);
       fi.onchange = () => { const t = form.elements.title; if (t && !t.value && fi.files[0]) t.value = fi.files[0].name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' '); };
-      const orig = form.onsubmit;
-      form.onsubmit = e => {
-        const f = fi.files[0];
-        if (!f) { e.preventDefault(); toast('Choose a PDF file.', 'bad'); return; }
-        window.__docFile = f; orig(e);
-      };
+      const needFile = e => { const f = fi.files[0]; if (!f) { e.preventDefault(); toast('Choose a PDF file.', 'bad'); return false; } window.__docFile = f; return true; };
+      if (existing) { const orig = form.onsubmit; form.onsubmit = e => { if (needFile(e)) orig(e); }; }
+      else guardCategory(form, needFile);
     }
   });
+  if (v && !existing) { v.category = window.__docCat || v.category; delete v.newCategory; }
+  window.__docCat = null;
   const file = window.__docFile; window.__docFile = null;
   if (!v || !file) return;
   if (!/pdf$/i.test(file.type) && !/\.pdf$/i.test(file.name)) { toast('Only PDF files can be uploaded.', 'bad'); return; }
@@ -145,7 +212,8 @@ async function uploadDocFlow(existing) {
     const data = await readFileB64(file);
     await adminCall('docUpload', Object.assign({ fileName: file.name, data, docId: existing ? existing.id : '' }, existing ? {} : v), 'Uploaded.');
     await syncDocs(true);
-    render();
+    const to = existing ? catHash(docCat(existing)) : catHash(v.category);
+    if (location.hash !== to) location.hash = to; else render();
   } catch (e) { /* adminCall shows it */ }
 }
 
@@ -160,16 +228,17 @@ async function loadPdfJs() {
 
 route(/^doc\/([^/]+)$/, async (id) => {
   const d = documents().find(x => x.id === id);
+  const backTo = d ? catHash(docCat(d)) : '#/docs';
   if (!d) { setPage('Document', '<div class="empty card">This document was removed.</div>', { back: '#/docs' }); return; }
-  setPage(d.title, '<div class="loading">Opening…</div>', { back: '#/docs' });
+  setPage(d.title, '<div class="loading">Opening…</div>', { back: backTo });
   let res = await caches.open(DOC_CACHE).then(c => c.match(docKey(id)));
   const stale = res && Number(res.headers.get('X-Doc-Version') || 1) !== d.version;
   if ((!res || stale) && navigator.onLine !== false) {
-    setPage(d.title, '<div class="loading">Downloading ' + fmtSize(d.size) + '…</div>', { back: '#/docs' });
+    setPage(d.title, '<div class="loading">Downloading ' + fmtSize(d.size) + '…</div>', { back: backTo });
     try { await downloadDoc(d); res = await caches.open(DOC_CACHE).then(c => c.match(docKey(id))); }
-    catch (e) { if (!res) { setPage(d.title, '<div class="err-msg">' + esc(e.message) + '</div>', { back: '#/docs' }); return; } }
+    catch (e) { if (!res) { setPage(d.title, '<div class="err-msg">' + esc(e.message) + '</div>', { back: backTo }); return; } }
   }
-  if (!res) { setPage(d.title, '<div class="empty card">This document isn’t saved on this phone yet. Open it once while you have signal (or use Download all).</div>', { back: '#/docs' }); return; }
+  if (!res) { setPage(d.title, '<div class="empty card">This document isn’t saved on this phone yet. Open it once while you have signal (or use Download all).</div>', { back: backTo }); return; }
   const blob = await res.blob();
   const file = new File([blob], d.fileName || 'document.pdf', { type: 'application/pdf' });
   let zoom = 1;
@@ -178,7 +247,7 @@ route(/^doc\/([^/]+)$/, async (id) => {
     '<span class="grow small muted" id="pgInfo"></span>' +
     (navigator.canShare && navigator.canShare({ files: [file] }) ? '<button class="btn small" id="shareDoc">' + (isIOS() ? 'Save to Files / Share' : 'Share') + '</button>' : '') +
     '<a class="btn small" id="openDoc" download="' + esc(d.fileName || 'document.pdf') + '">Open in PDF app</a></div>' +
-    '<div id="pdfPages" class="pdfpages"><div class="loading">Rendering…</div></div>', { back: '#/docs', noVersion: true });
+    '<div id="pdfPages" class="pdfpages"><div class="loading">Rendering…</div></div>', { back: backTo, noVersion: true });
   const url = URL.createObjectURL(blob);
   $('#openDoc').href = url;
   const sb = $('#shareDoc');
