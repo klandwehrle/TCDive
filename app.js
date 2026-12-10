@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.5';
+const APP_BUILD = '1.6';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -690,7 +690,7 @@ route(/^spec\/([^/]+)$/, async (specId, q) => {
   const ctx = await memberContext(q);
   const spec = (S.boot.specialties || []).find(s => s.SpecialtyID === specId);
   if (!spec) { location.hash = '#/personal' + ctx.qs; return; }
-  const gear = ctx.gear.filter(g => g.SpecialtyID === specId);
+  const gear = ctx.gear.filter(g => g.SpecialtyID === specId).sort((a, b) => (Number(a.Order) || 999) - (Number(b.Order) || 999));
   const d = S.drafts['spec:' + ctx.email + ':' + specId];
   setPage(spec.Name, (ctx.self ? '' : '<div class="ok-msg">' + esc(ctx.name) + '</div>') +
     '<a class="rigcard" style="background:var(--brand-2)" href="#/speccheck/' + specId + ctx.qs + '"><b>✓ Check all ' + esc(spec.Name.toLowerCase()) + '</b><span>' + (d ? 'Check in progress — tap to continue' : 'Go down the list and mark each item good, missing or damaged') + '</span></a>' +

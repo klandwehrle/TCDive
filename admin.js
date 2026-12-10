@@ -27,24 +27,120 @@ const vehicleOpts = () => st().vehicles.map(v => {
 });
 const compOpts = vid => [['', '— no compartment —']].concat(vehComps(vid).map(c => [c.CompartmentID, c.Name]));
 
-/** Up / down buttons for reorderable rows. */
+/* ---------- Reordering: drag handle + up/down arrows ----------
+ * A list is reorderable when its container has data-sort-table="<Table>" and each row holds orderBtns(table, id).
+ * Moves show instantly; the new order is saved in the background (batched), with no page reload. */
 function orderBtns(table, id) {
-  return '<button class="iconbtn" data-up="' + table + '|' + id + '" aria-label="Move up">↑</button><button class="iconbtn" data-down="' + table + '|' + id + '" aria-label="Move down">↓</button>';
+  return '<span class="ordctl" data-otable="' + table + '" data-oid="' + esc(id) + '"><span class="drag" title="Drag to move" aria-label="Drag to move">⠿</span>' +
+    '<button type="button" class="iconbtn" data-move="-1" aria-label="Move up">↑</button><button type="button" class="iconbtn" data-move="1" aria-label="Move down">↓</button></span>';
 }
-function wireOrder(lists) {
-  const go = async (b, dir) => {
-    if (!needOnline()) return;
-    const [table, id] = (b.dataset.up || b.dataset.down).split('|');
-    const ids = lists[table]();
-    const i = ids.indexOf(id), j = i + dir;
-    if (i < 0 || j < 0 || j >= ids.length) return;
-    [ids[i], ids[j]] = [ids[j], ids[i]];
-    await adminCall('reorder', { table, ids });
+function wireOrder() { /* handled globally below */ }
+
+const sortRows = (container, table) => Array.from(container.children).filter(ch => ch.querySelector(':scope .ordctl[data-otable="' + table + '"]') && !ch.matches('.ordctl'));
+function sortCtx(el) {
+  const ctl = el.closest('.ordctl'); if (!ctl) return null;
+  const table = ctl.dataset.otable;
+  const container = ctl.closest('[data-sort-table="' + table + '"]'); if (!container) return null;
+  const row = sortRows(container, table).find(r => r.contains(ctl));
+  return row ? { table, container, row } : null;
+}
+
+function reorderLocal(table, ids) {
+  const arr = { Vehicles: st().vehicles, Compartments: st().compartments, Items: st().items, Specialties: S.boot.specialties, GearTypes: S.boot.gearTypes }[table];
+  const idf = { Vehicles: 'VehicleID', Compartments: 'CompartmentID', Items: 'ItemID', Specialties: 'SpecialtyID', GearTypes: 'TypeID' }[table];
+  if (!arr) return;
+  const pos = {}; ids.forEach((id, i) => { pos[id] = i + 1; });
+  arr.forEach(r => { if (pos[r[idf]]) r.Order = pos[r[idf]]; });
+  arr.sort((a, b) => (Number(a.Order) || 999) - (Number(b.Order) || 999));
+  if (table === 'GearTypes') [S.boot.myGear, S.memberView && S.memberView.gear].filter(Boolean).forEach(list => {
+    list.forEach(g => { if (pos[g.TypeID]) g.Order = pos[g.TypeID]; });
+    list.sort((a, b) => (Number(a.Order) || 999) - (Number(b.Order) || 999));
+  });
+  saveBoot();
+}
+
+const ORD = { pending: new Map(), timer: null, saving: false };
+function ordStatus(text, kind) {
+  let el = $('#ordStatus');
+  if (!el) { el = document.createElement('div'); el.id = 'ordStatus'; document.body.appendChild(el); }
+  el.textContent = text; el.className = 'show ' + (kind || '');
+  clearTimeout(el._t); if (kind !== 'busy') el._t = setTimeout(() => { el.className = ''; }, 1800);
+}
+function queueOrderSave(table, ids) {
+  ORD.pending.set(table + ':' + ids.slice().sort().join(','), { table, ids });
+  ordStatus('Order changed — saving…', 'busy');
+  clearTimeout(ORD.timer); ORD.timer = setTimeout(flushOrder, 900);
+}
+async function flushOrder() {
+  if (ORD.saving) { ORD.timer = setTimeout(flushOrder, 500); return; }
+  const jobs = Array.from(ORD.pending.values()); ORD.pending.clear();
+  if (!jobs.length) return;
+  ORD.saving = true;
+  try {
+    for (const j of jobs) await api('reorder', { table: j.table, ids: j.ids });
+    if (!ORD.pending.size) ordStatus('✓ Order saved');
+  } catch (e) {
+    ordStatus('Order not saved: ' + e.message, 'bad');
+    try { await refreshBoot(false); } catch (x) { /* offline */ }
     render();
-  };
-  onClick('[data-up]', (e, b) => go(b, -1));
-  onClick('[data-down]', (e, b) => go(b, 1));
+  } finally { ORD.saving = false; }
 }
+window.addEventListener('pagehide', () => { if (ORD.pending.size) flushOrder(); });
+
+function commitOrder(c) {
+  const ids = sortRows(c.container, c.table).map(r => r.querySelector(':scope .ordctl[data-otable="' + c.table + '"]').dataset.oid);
+  reorderLocal(c.table, ids);
+  queueOrderSave(c.table, ids);
+  c.row.classList.remove('moved'); void c.row.offsetWidth; c.row.classList.add('moved');
+}
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('.ordctl [data-move]'); if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  const c = sortCtx(b); if (!c) return;
+  if (!needOnline()) return;
+  const rows = sortRows(c.container, c.table), i = rows.indexOf(c.row), j = i + Number(b.dataset.move);
+  if (j < 0 || j >= rows.length) return;
+  if (j < i) c.container.insertBefore(c.row, rows[j]); else rows[j].after(c.row);
+  commitOrder(c);
+}, true);
+
+document.addEventListener('pointerdown', e => {
+  const h = e.target.closest('.ordctl .drag'); if (!h || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  const c = sortCtx(h); if (!c) return;
+  if (!needOnline()) return;
+  e.preventDefault();
+  const start = sortRows(c.container, c.table).indexOf(c.row);
+  let y = e.clientY, raf = 0;
+  c.row.classList.add('dragging'); document.body.classList.add('sorting');
+  try { h.setPointerCapture(e.pointerId); } catch (x) { /* ok */ }
+  // Move the OTHER rows around the dragged one, so the dragged row never leaves the page (that would end the drag).
+  const place = () => {
+    const rows = sortRows(c.container, c.table), cur = rows.indexOf(c.row);
+    const others = rows.filter(r => r !== c.row);
+    let target = others.findIndex(r => { const b = r.getBoundingClientRect(); return y < b.top + b.height / 2; });
+    if (target < 0) target = others.length;
+    if (target < cur) c.row.after(...rows.slice(target, cur));
+    else if (target > cur) c.row.before(...rows.slice(cur + 1, target + 1));
+  };
+  let moved = false;
+  const tick = () => { // scroll the page when dragging near the top or bottom edge
+    const edge = 80, sp = !moved ? 0 : y < edge ? -(edge - y) / 4 : y > innerHeight - edge ? (y - (innerHeight - edge)) / 4 : 0;
+    if (sp) { window.scrollBy(0, sp); place(); }
+    raf = requestAnimationFrame(tick);
+  };
+  raf = requestAnimationFrame(tick);
+  const y0 = y;
+  const move = ev => { if (ev.pointerId !== e.pointerId) return; y = ev.clientY; if (Math.abs(y - y0) > 6) moved = true; place(); ev.preventDefault(); };
+  const up = ev => {
+    if (ev.pointerId !== e.pointerId) return;
+    cancelAnimationFrame(raf);
+    window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+    c.row.classList.remove('dragging'); document.body.classList.remove('sorting');
+    if (sortRows(c.container, c.table).indexOf(c.row) !== start) commitOrder(c);
+  };
+  window.addEventListener('pointermove', move, { passive: false }); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+});
 
 async function saveRec(table, rec, msg) {
   if (!needOnline()) return null;
@@ -93,11 +189,10 @@ route(/^admin\/agency\/([^/]+)$/, async (id) => {
   if (!a) { location.hash = '#/admin'; return; }
   const vs = st().vehicles.filter(v => v.AgencyID === id);
   setPage(a.Name, '<div class="btns" style="margin-bottom:12px"><button class="btn" id="renAg">Rename</button><button class="btn danger" id="rmAg">Remove agency</button></div>' +
-    '<div class="section-title">Vehicles &amp; storage locations <button class="btn small" id="addVeh">+ Vehicle</button></div><div class="list">' +
+    '<div class="section-title">Vehicles &amp; storage locations <button class="btn small" id="addVeh">+ Vehicle</button></div><div class="list" data-sort-table="Vehicles">' +
     vs.map(v => '<div class="li static"><a class="grow" style="text-decoration:none;color:inherit" href="#/admin/vehicle/' + v.VehicleID + '"><div class="t">' + esc(v.Name) + '</div><div class="s">' + plural(vehBags(v.VehicleID).length, 'bag') + ' · ' + plural(vehComps(v.VehicleID).length, 'compartment') + '</div></a>' + orderBtns('Vehicles', v.VehicleID) + '</div>').join('') +
     (vs.length ? '' : '<div class="empty">No vehicles yet. A dive locker or trailer can be added as a “vehicle” too.</div>') + '</div>' +
     '<div class="card small" id="alertWho">Checking who gets alert emails…</div>', { back: '#/admin' });
-  wireOrder({ Vehicles: () => vs.map(v => v.VehicleID) });
   $('#renAg').onclick = async () => { const v = await formModal({ title: 'Rename agency', values: a, fields: [{ name: 'Name', label: 'Name', required: true }] }); if (v && await saveRec('Agencies', { AgencyID: id, Name: v.Name })) render(); };
   $('#rmAg').onclick = async () => { if (await removeRec('Agencies', id, a.Name)) location.hash = '#/admin'; };
   $('#addVeh').onclick = async () => {
@@ -120,7 +215,7 @@ route(/^admin\/vehicle\/([^/]+)$/, (id) => {
   const comps = vehComps(id), bags = vehBags(id), large = st().large.filter(l => l.VehicleID === id);
   const compName = cid => (comps.find(c => c.CompartmentID === cid) || {}).Name || '<i>no compartment</i>';
   setPage(v.Name, '<div class="btns" style="margin-bottom:12px"><button class="btn" id="editVeh">Edit / move</button><a class="btn" href="#/admin/labels?scope=vehicle&id=' + id + '">Print labels</a><button class="btn danger" id="rmVeh">Remove</button></div>' +
-    '<div class="section-title">Compartments (walk-around order) <span><button class="btn small" id="bulkComp">Bulk add</button> <button class="btn small" id="addComp">+ Add</button></span></div><div class="list">' +
+    '<div class="section-title">Compartments (walk-around order) <span><button class="btn small" id="bulkComp">Bulk add</button> <button class="btn small" id="addComp">+ Add</button></span></div><div class="list" data-sort-table="Compartments">' +
     comps.map(c => '<div class="li static"><button class="linkbtn grow" style="text-align:left;color:inherit" data-comp="' + c.CompartmentID + '"><div class="t">' + esc(c.Name) + '</div><div class="s">' + plural(bags.filter(b => b.CompartmentID === c.CompartmentID).length, 'bag') + ' · ' + plural(large.filter(l => l.CompartmentID === c.CompartmentID).length, 'large item') + '</div></button>' + orderBtns('Compartments', c.CompartmentID) + '</div>').join('') +
     (comps.length ? '' : '<div class="empty">No compartments. Bulk add them in the order you walk around the rig (D1, D2, Rear, P1…).</div>') + '</div>' +
     '<div class="section-title">Bags <button class="btn small" id="addBag">+ Bag</button></div><div class="list">' +
@@ -130,7 +225,6 @@ route(/^admin\/vehicle\/([^/]+)$/, (id) => {
     large.map(l => '<button class="li" data-large="' + l.EquipID + '"><div class="grow"><div class="t">' + esc(l.Name) + (Number(l.Qty) > 1 ? ' <span class="qty">× ' + esc(l.Qty) + '</span>' : '') + '</div><div class="s">' + compName(l.CompartmentID) + '</div></div><span class="chev">›</span></button>').join('') +
     (large.length ? '' : '<div class="empty">Tanks, Stokes basket, boat motor, tripod… anything stored loose on the rig.</div>') + '</div>', { back: '#/admin/agency/' + v.AgencyID });
 
-  wireOrder({ Compartments: () => comps.map(c => c.CompartmentID) });
   $('#editVeh').onclick = async () => {
     const r = await formModal({ title: 'Edit vehicle', values: v, fields: [{ name: 'Name', label: 'Name', required: true }, { name: 'AgencyID', label: 'Agency', type: 'select', options: agencyOpts() }, { name: 'Notes', label: 'Notes', type: 'textarea', rows: 2 }] });
     if (r && await saveRec('Vehicles', Object.assign({ VehicleID: id }, r))) render();
@@ -179,7 +273,7 @@ route(/^admin\/bag\/([^/]+)$/, (id) => {
   const items = st().items.filter(i => i.BagID === id), ropes = st().ropes.filter(r => r.BagID === id);
   setPage(b.Name, '<div class="small muted" style="margin:-4px 2px 10px">' + esc(v.Name || '') + ' · label code <b>' + esc(b.Code) + '</b></div>' +
     '<div class="btns" style="margin-bottom:12px"><button class="btn" id="editBag">Edit / move</button><a class="btn" href="#/admin/labels?scope=bag&id=' + id + '">Print labels</a><button class="btn danger" id="rmBag">Remove</button></div>' +
-    '<div class="section-title">Equipment <span><button class="btn small" id="bulkItem">Bulk add</button> <button class="btn small" id="addItem">+ Add</button></span></div><div class="list">' +
+    '<div class="section-title">Equipment <span><button class="btn small" id="bulkItem">Bulk add</button> <button class="btn small" id="addItem">+ Add</button></span></div><div class="list" data-sort-table="Items">' +
     items.map(i => '<div class="li static"><button class="linkbtn grow" style="text-align:left;color:inherit" data-item="' + i.ItemID + '"><div class="t">' + esc(i.Name) + (Number(i.Qty) > 1 ? ' <span class="qty">× ' + esc(i.Qty) + '</span>' : '') + '</div></button>' + orderBtns('Items', i.ItemID) + '</div>').join('') +
     (items.length ? '' : '<div class="empty">No equipment yet. Bulk add: one per line, <b>Name, qty</b>.</div>') + '</div>' +
     '<div class="section-title">Ropes <button class="btn small" id="addRope">+ Rope</button></div><div class="list">' +
@@ -187,7 +281,6 @@ route(/^admin\/bag\/([^/]+)$/, (id) => {
       (r.DamageNotes && r.Status !== 'In Service' ? '<div class="damage-note">' + esc(r.DamageNotes) + '</div>' : '') + '</div>' + chip(r.Status === 'In Service' ? 'Good' : r.Status) + '<span class="chev">›</span></button>').join('') +
     (ropes.length ? '' : '<div class="empty">No ropes in this bag.</div>') + '</div>', { back: '#/admin/vehicle/' + b.VehicleID });
 
-  wireOrder({ Items: () => items.map(i => i.ItemID) });
   $('#editBag').onclick = async () => {
     let vid = b.VehicleID;
     const r = await formModal({ title: 'Edit bag', values: b, fields: [{ name: 'Name', label: 'Name', required: true }, { name: 'VehicleID', label: 'Vehicle', type: 'select', options: vehicleOpts() }, { name: 'CompartmentID', label: 'Compartment', type: 'select', options: compOpts(vid) }, { name: 'Notes', label: 'Notes', type: 'textarea', rows: 2 }],
@@ -241,27 +334,13 @@ function reqFromForm(r) { const l = REQ_FIELDS.filter(f => r['req_' + f]); if (l
 route(/^admin\/gearlist$/, () => {
   if (!adminGuard()) return;
   const specs = S.boot.specialties || [], types = S.boot.gearTypes || [];
-  setPage('Personal gear list', '<p class="small muted" style="margin-top:0">Every member gets these items in their personal inventory. New items are added to everyone the next time their app syncs. Removing one here doesn’t delete what members already have. Tap an item to choose which details members must fill in for it.</p>' +
-    specs.map(s => {
+  setPage('Personal gear list', '<p class="small muted" style="margin-top:0">Every member gets these items in their personal inventory. New items are added to everyone the next time their app syncs. Removing one here doesn’t delete what members already have. Tap an item to choose which details members must fill in for it. Drag ⠿ (or use ↑ ↓) to change the order members see.</p>' +
+    '<div data-sort-table="Specialties">' + specs.map(s => {
       const ts = types.filter(t => t.SpecialtyID === s.SpecialtyID);
-      return '<div class="section-title"><span>' + esc(s.Name) + '</span><span>' + orderBtns('Specialties', s.SpecialtyID) + ' <button class="btn small" data-editspec="' + s.SpecialtyID + '">Edit</button></span></div><div class="list">' +
+      return '<div class="specblock"><div class="section-title"><span>' + esc(s.Name) + '</span><span>' + orderBtns('Specialties', s.SpecialtyID) + ' <button class="btn small" data-editspec="' + s.SpecialtyID + '">Edit</button></span></div><div class="list" data-sort-table="GearTypes">' +
         ts.map(t => '<div class="li static"><button class="linkbtn grow" style="text-align:left;color:inherit" data-type="' + t.TypeID + '"><div class="t">' + esc(t.Name) + '</div><div class="s" style="font-weight:400">' + (normReq(t.Required).length ? 'Required: ' + esc(normReq(t.Required).map(f => REQ_LABEL[f]).join(', ')) : 'Nothing required') + '</div></button>' + orderBtns('GearTypes', t.TypeID) + '</div>').join('') +
-        '<div class="li static"><button class="btn small" data-addtype="' + s.SpecialtyID + '">+ Item</button><button class="btn small" data-bulktype="' + s.SpecialtyID + '">Bulk add</button></div></div>';
-    }).join('') + '<button class="btn block" id="addSpec" style="margin-top:12px">+ Add a gear category</button>', { back: '#/admin' });
-  const lists = { Specialties: () => specs.map(s => s.SpecialtyID) };
-  // Item order is per category: build the list from the clicked item's category.
-  const typeList = id => { const t = types.find(x => x.TypeID === id); return types.filter(x => x.SpecialtyID === t.SpecialtyID).map(x => x.TypeID); };
-  $$('[data-up],[data-down]').forEach(b => {
-    const [table, id] = (b.dataset.up || b.dataset.down).split('|');
-    b.onclick = async () => {
-      if (!needOnline()) return;
-      const ids = table === 'Specialties' ? lists.Specialties() : typeList(id);
-      const i = ids.indexOf(id), j = i + (b.dataset.up ? -1 : 1);
-      if (j < 0 || j >= ids.length) return;
-      [ids[i], ids[j]] = [ids[j], ids[i]];
-      try { await adminCall('reorder', { table, ids }); render(); } catch (e) { /* shown */ }
-    };
-  });
+        '<div class="li static"><button class="btn small" data-addtype="' + s.SpecialtyID + '">+ Item</button><button class="btn small" data-bulktype="' + s.SpecialtyID + '">Bulk add</button></div></div></div>';
+    }).join('') + '</div><button class="btn block" id="addSpec" style="margin-top:12px">+ Add a gear category</button>', { back: '#/admin' });
   $('#addSpec').onclick = async () => { const r = await formModal({ title: 'Add gear category', submit: 'Add', fields: [{ name: 'Name', label: 'Category', required: true, placeholder: 'e.g. Ice Rescue Gear' }] }); if (r && await saveRec('Specialties', r)) render(); };
   onClick('[data-editspec]', async (e, b) => {
     const s = specs.find(x => x.SpecialtyID === b.dataset.editspec);
