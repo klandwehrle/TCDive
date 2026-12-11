@@ -50,8 +50,10 @@ const cylWhere = c => { const v = st().vehicles.find(x => x.VehicleID === c.vehi
 function applyCylLocal(op) {
   const c = cylinders().find(x => x.id === op.cylId); if (!c) return;
   const last = op.test === 'Hydro' ? 'lastHydro' : 'lastVisual', res = op.test === 'Hydro' ? 'hydroResult' : 'visualResult';
+  const nk = op.test === 'Hydro' ? 'lastHydroNotes' : 'lastVisualNotes';
   if (!c[last] || c[last] <= op.date) {
     c[last] = op.date; c[res] = op.result;
+    if (!op.noChange) c[nk] = op.notes || '';
     if (c.status !== 'Condemned') c.status = c.hydroResult === 'Fail' || c.visualResult === 'Fail' ? 'Out of service' : 'In service';
     cylRecalc(c);
   }
@@ -105,13 +107,13 @@ route(/^cyl\/([^/]+)$/, (id) => {
   const c = cylinders().find(x => x.id === id);
   if (!c) { setPage('Cylinder', '<div class="empty card">This cylinder isn’t on the list. Sync and try again.</div>', { back: '#/cyl' }); return; }
   cylRecalc(c);
-  const box = (label, test, last, result, due, help) => '<div class="card"><div class="row"><div class="grow"><b>' + label + '</b><div class="small muted">' + help + '</div></div>' + dueChip(due, result, label.split(' ')[0]) + '</div>' +
+  const box = (label, test, last, result, due, help, notes) => '<div class="card"><div class="row"><div class="grow"><b>' + label + '</b><div class="small muted">' + help + '</div></div>' + dueChip(due, result, label.split(' ')[0]) + '</div>' +
     '<dl class="kv" style="margin:10px 0"><dt>Last</dt><dd>' + (last ? fmtDate(last) + ' · ' + (result === 'Fail' ? '<span style="color:var(--bad)">Failed</span>' : result === 'Pass' ? 'Passed' : 'date entered when added') : 'No date recorded') + '</dd>' +
-    '<dt>Next due</dt><dd>' + (due ? fmtDate(due) : '—') + '</dd></dl><button class="btn primary block" data-log="' + test + '">Log ' + label.toLowerCase() + '</button></div>';
+    '<dt>Next due</dt><dd>' + (due ? fmtDate(due) : '—') + '</dd>' + (notes ? '<dt>Notes</dt><dd style="font-weight:400;white-space:pre-wrap">' + esc(notes) + '</dd>' : '') + '</dl><button class="btn primary block" data-log="' + test + '">Log ' + label.toLowerCase() + '</button></div>';
   setPage('SN ' + c.serial, '<div class="card"><div class="row"><div class="grow"><div style="font-size:20px;font-weight:700">SN ' + esc(c.serial) + '</div><div class="small muted">' + [c.type, c.owner, cylWhere(c)].filter(Boolean).map(esc).join(' · ') + '</div></div>' + cylStateChip(c) + '</div>' +
     (c.notes ? '<div class="small" style="margin-top:6px">' + esc(c.notes) + '</div>' : '') + '</div>' +
-    box('Hydro test', 'Hydro', c.lastHydro, c.hydroResult, c.hydroDue, 'Hydrostatic test, every ' + plural(Number(c.hydroYears) || settings().hydroYears || 5, 'year')) +
-    box('Visual inspection', 'Visual', c.lastVisual, c.visualResult, c.visualDue, 'Visual inspection (VIP), every ' + plural(settings().visualMonths || 12, 'month')) +
+    box('Hydro test', 'Hydro', c.lastHydro, c.hydroResult, c.hydroDue, 'Hydrostatic test, every ' + plural(Number(c.hydroYears) || settings().hydroYears || 5, 'year'), c.lastHydroNotes) +
+    box('Visual inspection', 'Visual', c.lastVisual, c.visualResult, c.visualDue, 'Visual inspection (VIP), every ' + plural(settings().visualMonths || 12, 'month'), c.lastVisualNotes) +
     '<div class="section-title">History</div><div class="list" id="cyHist"><div class="empty">' + (navigator.onLine ? 'Loading…' : 'Available when online.') + '</div></div>' +
     (isAdmin() ? '<div class="btns"><button class="btn" id="cyEdit">Edit cylinder</button><button class="btn danger" id="cyRm">Remove</button></div>' : ''),
   { back: '#/cyl', refreshable: true });
@@ -127,7 +129,7 @@ route(/^cyl\/([^/]+)$/, (id) => {
     api('cylHistory', { id }).then(r => {
       const h = $('#cyHist'); if (!h) return;
       h.innerHTML = r.rows.length ? r.rows.map(l => '<div class="li static"><div class="grow"><div class="t">' + (l.Kind === 'Hydro' ? 'Hydro test' : 'Visual inspection') + ' · ' + fmtDate(l.TestDate) + '</div><div class="s">' +
-        [l.Inspector && 'By ' + l.Inspector, l.Notes, 'logged by ' + l.LoggedBy].filter(Boolean).map(esc).join(' · ') + '</div></div>' + (l.Result === 'Fail' ? '<span class="chip bad">Fail</span>' : '<span class="chip good">Pass</span>') + '</div>').join('')
+        [l.Inspector && 'By ' + l.Inspector, l.NoChange === 'Yes' ? 'No changes' + (l.Notes ? ' — ' + l.Notes : '') : l.Notes, 'logged by ' + l.LoggedBy].filter(Boolean).map(esc).join(' · ') + '</div></div>' + (l.Result === 'Fail' ? '<span class="chip bad">Fail</span>' : '<span class="chip good">Pass</span>') + '</div>').join('')
         : '<div class="empty">No tests logged in the app yet.</div>';
     }).catch(() => { const h = $('#cyHist'); if (h) h.innerHTML = '<div class="empty">Couldn’t load history.</div>'; });
   }
@@ -135,22 +137,35 @@ route(/^cyl\/([^/]+)$/, (id) => {
 
 async function cylLog(c, test) {
   const hydro = test === 'Hydro';
-  let result = '';
+  const prevNotes = (hydro ? c.lastHydroNotes : c.lastVisualNotes) || '';
+  const prevDate = hydro ? c.lastHydro : c.lastVisual;
+  let result = '', mode = prevNotes ? '' : 'new';
   const v = await formModal({ title: (hydro ? 'Hydro test' : 'Visual inspection') + ' — SN ' + c.serial, submit: 'Save',
     values: { date: todayISO(), inspector: hydro ? '' : me().name },
     fields: [{ type: 'html', html: '<div class="f"><span style="display:block;font-size:13.5px;font-weight:600;color:var(--muted);margin-bottom:5px">Result *</span><div class="seg" id="cyRes"><button type="button" data-v="Pass" class="good">✓ Pass</button><button type="button" data-v="Fail" class="bad">✕ Fail</button></div></div>' },
       { name: 'date', label: (hydro ? 'Test date' : 'Inspection date') + (hydro ? ' (month/year stamped on the tank)' : ''), type: 'date', required: true },
       { name: 'inspector', label: hydro ? 'Test facility / technician' : 'Inspected by', placeholder: hydro ? 'e.g. Olympia Dive Shop' : '' },
-      { name: 'notes', label: 'Notes', type: 'textarea', rows: 2, placeholder: hydro ? 'e.g. new stamp 12 A 26' : 'e.g. VIP sticker applied, minor pitting at neck' }],
+      { type: 'html', html: prevNotes ? '<div class="f"><span style="display:block;font-size:13.5px;font-weight:600;color:var(--muted);margin-bottom:5px">Last ' + (hydro ? 'hydro' : 'visual') + ' notes' + (prevDate ? ' (' + esc(fmtDate(prevDate)) + ')' : '') + '</span>' +
+        '<div class="lastnotes">' + esc(prevNotes) + '</div><div class="seg" id="cyNoteMode" style="margin-top:8px"><button type="button" data-m="same">No changes</button><button type="button" data-m="new">New notes</button></div></div>' : '' },
+      { name: 'notes', label: prevNotes ? 'New notes (replace last time’s)' : 'Notes', type: 'textarea', rows: 3, placeholder: hydro ? 'e.g. new stamp 12 A 26' : 'e.g. VIP sticker applied, minor pitting at neck' }],
     onOpen: form => {
       $$('#cyRes button', form).forEach(b => b.onclick = () => { result = b.dataset.v; $$('#cyRes button', form).forEach(x => x.classList.toggle('on', x === b)); });
       form.querySelector('[name=date]').max = todayISO();
+      const notesBox = form.querySelector('[name=notes]').closest('label');
+      const paintMode = () => { $$('#cyNoteMode button', form).forEach(x => x.classList.toggle('on', x.dataset.m === mode)); notesBox.style.display = mode === 'new' ? '' : 'none'; };
+      $$('#cyNoteMode button', form).forEach(b => b.onclick = () => { mode = b.dataset.m; paintMode(); if (mode === 'new') form.querySelector('[name=notes]').focus(); });
+      paintMode();
       const orig = form.onsubmit;
-      form.onsubmit = e => { if (!result) { e.preventDefault(); toast('Choose Pass or Fail.', 'bad'); return; } orig(e); };
+      form.onsubmit = e => {
+        if (!result) { e.preventDefault(); toast('Choose Pass or Fail.', 'bad'); return; }
+        if (!mode) { e.preventDefault(); toast('Choose “No changes” or “New notes”.', 'bad'); return; }
+        orig(e);
+      };
     } });
   if (!v) return;
-  if (result === 'Fail' && !v.notes && !(await confirmBox('Save a <b>failed</b> ' + (hydro ? 'hydro test' : 'visual inspection') + ' without a note about why?', 'Save anyway', true))) return;
-  enqueue({ kind: 'cylLog', cylId: c.id, test, result, date: v.date, inspector: v.inspector, notes: v.notes });
+  const noChange = mode === 'same';
+  if (result === 'Fail' && (noChange ? !prevNotes : !v.notes) && !(await confirmBox('Save a <b>failed</b> ' + (hydro ? 'hydro test' : 'visual inspection') + ' without a note about why?', 'Save anyway', true))) return;
+  enqueue({ kind: 'cylLog', cylId: c.id, test, result, date: v.date, inspector: v.inspector, notes: noChange ? prevNotes : v.notes, noChange });
   toast(result === 'Fail' ? 'Saved — cylinder marked Out of service and Leads alerted.' : 'Saved.');
   render();
 }
@@ -170,7 +185,9 @@ async function cylEdit(c) {
       { name: 'lastVisual', label: 'Last visual inspection date', type: 'date' },
       { name: 'hydroYears', label: 'Hydro interval in years (leave blank for the team default of ' + (settings().hydroYears || 5) + ')', type: 'number', min: 1, inputmode: 'numeric' },
       { name: 'status', label: 'Status', type: 'select', options: ['In service', 'Out of service', 'Condemned'] },
-      { name: 'notes', label: 'Notes', type: 'textarea', rows: 2 }],
+      { name: 'lastVisualNotes', label: 'Last visual inspection notes', type: 'textarea', rows: 2 },
+      { name: 'lastHydroNotes', label: 'Last hydro test notes', type: 'textarea', rows: 2 },
+      { name: 'notes', label: 'General notes about this cylinder', type: 'textarea', rows: 2 }],
     onOpen: form => {
       const ti = form.querySelector('[name=type]');
       wireCombo(ti, { options: tankTypes, noun: 'tank type', empty: 'No tank types yet — type one to add it' });

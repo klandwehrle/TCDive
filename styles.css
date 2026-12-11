@@ -312,3 +312,5 @@ body.sorting, body.sorting * { cursor: grabbing !important; user-select: none !i
 .apbanner span { margin-left: auto; font-size: 22px; color: var(--muted); }
 .apbanner.bad { background: var(--bad-bg); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
 .badge { display: inline-block; min-width: 20px; padding: 1px 6px; border-radius: 999px; background: var(--bad); color: #fff; font-size: 12px; line-height: 18px; margin-left: 4px; }
+
+.lastnotes { background: var(--chip); border-radius: 10px; padding: 10px 12px; font-size: 14px; white-space: pre-wrap; }
