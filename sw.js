@@ -4,11 +4,11 @@
 //   checks for newer files in the background; updates show up the next time the app is opened.
 // - Downloaded PDFs are kept in their own cache and survive app updates.
 // When you change files in web-app/, bump VERSION so phones re-download everything.
-const VERSION = '1.7';
+const VERSION = '1.8';
 const APP_CACHE = 'dti-app-' + VERSION;
 const DOC_CACHE = 'dti-docs';
-const FILES = ['./', 'index.html', 'styles.css', 'config.js', 'app.js', 'admin.js', 'docs.js', 'manifest.webmanifest',
-  'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
+const FILES = ['./', 'index.html', 'styles.css', 'config.js', 'app.js', 'admin.js', 'docs.js', 'evals.js', 'manifest.webmanifest',
+  'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png', 'icons/logo-tcdr.png',
   'vendor/qrcode.js', 'vendor/jsQR.js', 'vendor/pdfjs/pdf.js', 'vendor/pdfjs/pdf.worker.js',
   'vendor/pdfjs/standard_fonts/FoxitDingbats.pfb', 'vendor/pdfjs/standard_fonts/FoxitFixed.pfb', 'vendor/pdfjs/standard_fonts/FoxitFixedBold.pfb',
   'vendor/pdfjs/standard_fonts/FoxitFixedBoldItalic.pfb', 'vendor/pdfjs/standard_fonts/FoxitFixedItalic.pfb', 'vendor/pdfjs/standard_fonts/FoxitSerif.pfb',

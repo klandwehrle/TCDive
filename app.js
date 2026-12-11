@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.7';
+const APP_BUILD = '1.8';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -131,6 +131,8 @@ function applyLocal(op, replay) {
         if ((isMine && owner === me().email) || (!isMine && S.memberView && owner === S.memberView.email)) arr.push(Object.assign({ Active: 'Yes', Order: 500 }, g));
       }
     });
+  } else if (op.kind === 'evaluation') {
+    if (typeof applyEvalLocal === 'function') applyEvalLocal(op);
   } else if (op.kind === 'gearRemove') {
     gearArrays().forEach(arr => { const i = arr.findIndex(x => x.GearID === op.gearId); if (i >= 0) arr.splice(i, 1); });
   } else if (op.kind === 'inventory') {
@@ -515,6 +517,12 @@ route(/^$/, () => {
   setPage('Hi ' + (u.first || ''), '<a class="dlbanner" href="#/offline" data-dlstatus></a><div class="tiles">' +
     '<a class="tile primary" href="#/personal"><span class="ico">🤿</span><b>My personal gear</b><span class="sub">' + plural(gear.length, 'item') + (probs ? ' · ' + probs + ' need attention' : need ? ' · ' + need + ' need details' : never ? ' · ' + never + ' not checked yet' : '') + '</span></a>' +
     '<a class="tile primary" href="#/group"><span class="ico">🚒</span><b>Group gear</b><span class="sub">Vehicles, bags, ropes &amp; equipment</span></a>' +
+    (function () {
+      const ap = (S.boot.toApprove || []).length, forms = S.boot.evalForms || [], y = String(new Date().getFullYear());
+      const done = forms.filter(f => (S.boot.myEvals || []).some(e => e.formId === f.id && e.year === y && e.status === 'Approved')).length;
+      return '<a class="tile' + (ap ? ' primary' : '') + '" href="#/evals"><span class="ico">✅</span><b>Skills evaluations</b><span class="sub">' +
+        (ap ? '<b>' + ap + ' to approve</b> · ' : '') + done + ' of ' + forms.length + ' done in ' + y + '</span></a>';
+    })() +
     '<a class="tile" href="#/docs"><span class="ico">📄</span><b>Documents</b><span class="sub">' + plural((S.boot.documents || []).length, 'PDF') + ' · SOPs, manuals</span></a>' +
     '<a class="tile" href="#/offline" id="offTile"><span class="ico">📥</span><b>Offline status</b><span class="sub" data-dlstatus></span></a>' +
     '<a class="tile wide" href="#/scan"><span class="ico">▦</span><div><b>Scan a bag or rope label</b><div class="sub muted small">Opens that bag’s inventory</div></div></a>' +

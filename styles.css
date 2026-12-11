@@ -293,3 +293,16 @@ body.sorting, body.sorting * { cursor: grabbing !important; user-select: none !i
   border-radius: 999px; font-size: 13.5px; opacity: 0; pointer-events: none; transition: opacity .2s; }
 #ordStatus.show { opacity: .95; }
 #ordStatus.bad { background: var(--bad); }
+
+/* Skills evaluations */
+.evrow { display: flex; align-items: center; gap: 10px; padding: 11px 12px; border-top: 1px solid var(--line); font-size: 14.5px; }
+.evrow:first-child { border-top: 0; }
+.evrow.r-Pass { background: var(--good-bg); } .evrow.r-Fail { background: var(--bad-bg); }
+.evseg { flex: none; width: 128px; } .evseg button { min-height: 40px; padding: 6px; }
+@media (max-width: 600px) {
+  .card .evalsheet { padding: 0 !important; }
+  .card .evalsheet td { padding-left: 4px !important; padding-right: 4px !important; }
+  .card .evalsheet img { width: 56px !important; }
+}
+.card .evalsheet { box-shadow: none; }
+@media print { #printRoot .evalsheet { max-width: none; } }

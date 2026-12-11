@@ -174,6 +174,8 @@ route(/^admin$/, () => {
     '<a class="li" href="#/admin/gearlist"><div class="grow"><div class="t">Personal gear list</div><div class="s">Categories and items every member gets</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/admin/catalog"><div class="grow"><div class="t">Brands &amp; items</div><div class="s">Fix typos, merge or remove brands and models</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/reports/completion"><div class="grow"><div class="t">Inventory completion &amp; assignments</div><div class="s">Who’s done, who isn’t; which categories each member has</div></div><span class="chev">›</span></a>' +
+    '<a class="li" href="#/admin/evalforms"><div class="grow"><div class="t">Evaluation forms</div><div class="s">Skills check sheets members fill in</div></div><span class="chev">›</span></a>' +
+    '<a class="li" href="#/evals/year/' + new Date().getFullYear() + '"><div class="grow"><div class="t">Skills evaluations by year</div><div class="s">Who’s done, waiting approvals, print / PDF folder</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/admin/users"><div class="grow"><div class="t">Members</div><div class="s">Add members, open their gear, disable accounts, temporary passwords</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/admin/labels"><div class="grow"><div class="t">Print barcode labels</div><div class="s">QR labels for bags and ropes</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/admin/settings"><div class="grow"><div class="t">Settings</div><div class="s">Security code, alert emails, owners, rope types</div></div><span class="chev">›</span></a></div>', { back: '#/', refreshable: true });
@@ -573,6 +575,7 @@ route(/^reports$/, () => {
     '<a class="li" href="#/reports/build"><div class="grow"><div class="t">Build report</div><div class="s">Agency, vehicle or bag — print or save as PDF</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/reports/personal"><div class="grow"><div class="t">Personal gear report</div><div class="s">Every member’s items with size, serial #, issue date, owner — CSV or PDF</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/reports/completion"><div class="grow"><div class="t">✅ Inventory completion</div><div class="s">Who has completed their personal gear inventory, by category · email PDF records</div></div><span class="chev">›</span></a>' +
+    '<a class="li" href="#/evals/year/' + new Date().getFullYear() + '"><div class="grow"><div class="t">✅ Skills evaluations</div><div class="s">By year: who has finished each check sheet · print or open the PDF folder</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/reports/history"><div class="grow"><div class="t">Inventory history</div><div class="s">Every completed check, newest first</div></div><span class="chev">›</span></a></div>' +
     '<p class="small muted">Reports need a connection. Full history is also in the sheet’s Inventories, InventoryItems and RopeLog tabs.</p>', { back: '#/' });
 });
