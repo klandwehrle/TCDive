@@ -88,23 +88,34 @@ function printSheets(htmls) {
 }
 
 /* ---------- member: list ---------- */
-route(/^evals$/, () => {
+const isEvaluator = () => evaluators().some(x => x.email === me().email);
+
+route(/^evals$/, (q) => {
   const y = thisYear();
-  const approve = (S.boot.toApprove || []);
+  const approve = (S.boot.toApprove || []).slice().sort((a, b) => String(a.submittedAt).localeCompare(String(b.submittedAt)));
+  const lead = isEvaluator() || approve.length;
+  const tab = lead && q && q.tab === 'approve' ? 'approve' : 'mine';
   const done = evalForms().filter(f => (myEval(f.id, y) || {}).status === 'Approved').length;
-  setPage('Skills evaluations',
-    (approve.length ? '<div class="section-title">To approve <span class="chip warn">' + approve.length + '</span></div><div class="list">' + approve.map(e =>
-      '<a class="li" href="#/evals/approve/' + encodeURIComponent(e.id) + '"><div class="grow"><div class="t">' + esc(e.member) + ' — ' + esc(e.form) + '</div><div class="s">Evaluated ' + ddmmyy(e.date) + ' · submitted ' + fmtDT(e.submittedAt) + '</div></div><span class="chev">›</span></a>').join('') + '</div>' : '') +
-    '<div class="section-title"><span>Required evaluations — ' + y + '</span><span class="chip' + (done === evalForms().length && done ? ' good' : '') + '">' + done + ' of ' + evalForms().length + '</span></div>' +
+  const tabs = lead ? '<div class="tabs noprint"><button data-tab="mine" class="' + (tab === 'mine' ? 'on' : '') + '">My evaluations</button>' +
+    '<button data-tab="approve" class="' + (tab === 'approve' ? 'on' : '') + '">Pending approval' + (approve.length ? ' <span class="badge">' + approve.length + '</span>' : '') + '</button></div>' : '';
+  const approveHtml = approve.length ? '<div class="list">' + approve.map(e => {
+      const fails = (e.results || []).filter(x => x === 'Fail').length;
+      return '<a class="li" href="#/evals/approve/' + encodeURIComponent(e.id) + '"><div class="grow"><div class="t">' + esc(e.member) + ' — ' + esc(e.form) + '</div><div class="s">Evaluated ' + ddmmyy(e.date) + ' · ' +
+        ((e.results || []).length - fails) + ' pass, ' + fails + ' fail · submitted ' + fmtDT(e.submittedAt) + '</div></div><span class="chip warn">Review</span><span class="chev">›</span></a>';
+    }).join('') + '</div><p class="small muted">Members who pick you as their lead show up here. Open one to approve it or send it back with a note.</p>'
+    : '<div class="empty card">Nothing waiting for your approval. When a member picks you as the lead on an evaluation, it shows up here.</div>';
+  const mineHtml = '<div class="section-title"><span>Required evaluations — ' + y + '</span><span class="chip' + (done === evalForms().length && done ? ' good' : '') + '">' + done + ' of ' + evalForms().length + '</span></div>' +
     '<div class="list">' + evalForms().map(f => {
       const e = myEval(f.id, y);
       const sub = !e ? plural(f.skills.length, 'skill') : e.status === 'Approved' ? 'Approved by ' + esc(e.decidedBy || e.lead) :
-        e.status === 'Returned' ? 'Sent back by ' + esc(e.decidedBy || e.lead) + (e.leadNote ? ': ' + esc(e.leadNote) : '') : 'Waiting for ' + esc(e.lead) + (e.pending ? ' · uploads when you have signal' : '');
+        e.status === 'Returned' ? 'Sent back by ' + esc(e.decidedBy || e.lead) + (e.leadNote ? ': ' + esc(e.leadNote) : '') : 'Waiting for ' + esc(e.lead) + ' to approve in the app' + (e.pending ? ' · uploads when you have signal' : '');
       return '<a class="li" href="#/evals/do/' + encodeURIComponent(f.id) + '"><div class="grow"><div class="t">' + esc(f.title) + '</div><div class="s">' + sub + '</div></div>' + evalChip(e) + '<span class="chev">›</span></a>';
     }).join('') + (evalForms().length ? '' : '<div class="empty">No evaluation forms yet.</div>') + '</div>' +
-    '<p class="small muted">All ' + evalForms().length + ' evaluations are required every year. Fill one in with your lead, mark each skill Pass or Fail, pick the lead and submit — they approve it in the app.</p>' +
-    (isAdmin() ? '<div class="btns"><a class="btn" href="#/evals/year/' + y + '">All members by year</a><a class="btn" href="#/admin/evalforms">Edit forms</a></div>' : ''),
+    '<p class="small muted">All ' + evalForms().length + ' evaluations are required every year. Fill one in with your lead, mark each skill Pass or Fail, pick the lead and submit — it goes to their Pending approval tab in the app.</p>';
+  setPage('Skills evaluations', tabs + (tab === 'approve' ? approveHtml : mineHtml) +
+    (isAdmin() ? '<div class="btns" style="margin-top:12px"><a class="btn" href="#/evals/year/' + y + '">All members by year</a><a class="btn" href="#/admin/evalforms">Edit forms</a></div>' : ''),
   { back: '#/', refreshable: true });
+  onClick('[data-tab]', (e, b) => { location.replace('#/evals' + (b.dataset.tab === 'approve' ? '?tab=approve' : '')); });
 });
 
 /* ---------- member: fill in ---------- */
@@ -116,7 +127,7 @@ route(/^evals\/do\/([^/]+)$/, (formId, q) => {
   if (existing && existing.status === 'Approved') { location.replace('#/evals/view/' + encodeURIComponent(existing.id)); return; }
   if (existing && existing.status === 'Pending' && !(q && q.edit)) {
     setPage(f.title, '<div class="lastfound"><b class="h">Waiting for ' + esc(existing.lead) + ' to approve</b>Submitted ' + fmtDT(existing.submittedAt) + '. ' +
-      (existing.pending ? 'It uploads when this phone has signal.' : 'They were emailed.') + '</div>' +
+      (existing.pending ? 'It uploads when this phone has signal.' : 'It’s in their Pending approval tab in the app.') + '</div>' +
       '<div class="card" style="padding:8px">' + evalSheetHtml(existing, '') + '</div>' +
       '<div class="btns"><a class="btn" href="#/evals/do/' + encodeURIComponent(formId) + '?edit=1">Change and resubmit</a></div>', { back: '#/evals' });
     return;
@@ -137,7 +148,7 @@ route(/^evals\/do\/([^/]+)$/, (formId, q) => {
       '<label class="f"><span>Evaluation date</span><input type="date" id="evDate" value="' + esc(d.date) + '" max="' + todayISO() + '"></label>' +
       '<label class="f"><span>Evaluator / candidate comments</span><textarea id="evComments" rows="3">' + esc(d.comments) + '</textarea></label>' +
       '<label class="f"><span>Lead who ran this evaluation *</span><select id="evLead"><option value="">— choose —</option>' + leads.map(l => '<option value="' + esc(l.email) + '"' + (l.email === d.lead ? ' selected' : '') + '>' + esc(l.name) + '</option>').join('') + '</select>' +
-      '<div class="help">They get an email and approve it in the app.' + (leads.length ? '' : ' <b>No leads are set up yet — an admin adds them in the sheet’s Admins tab.</b>') + '</div></label>' +
+      '<div class="help">It goes to their Pending approval tab in the app.' + (leads.length ? '' : ' <b>No leads are set up yet — an admin adds them in the sheet’s Admins tab.</b>') + '</div></label>' +
       '<div class="submitbar"><div class="inner"><div class="grow progress"><b>' + done + ' of ' + f.skills.length + '</b> marked</div><button class="btn primary" id="evSubmit">Submit for approval</button></div></div>',
     { back: '#/evals', keepScroll: true });
     $$('.evseg button').forEach(b => b.onclick = () => { const i = +b.parentElement.dataset.i; d.results[i] = d.results[i] === b.dataset.v ? '' : b.dataset.v; saveDrafts(); keepScrollRender(draw); });
@@ -188,7 +199,7 @@ route(/^evals\/approve\/([^/]+)$/, async (id) => {
     '<div class="card" style="padding:8px">' + evalSheetHtml(e, '') + '</div>' +
     '<label class="f"><span>Note (optional when approving, required when sending back)</span><textarea id="evNote" rows="2"></textarea></label>' +
     '<div class="btns"><button class="btn primary" id="evApprove">✓ Approve</button><button class="btn danger" id="evReturn">Send back</button></div>' +
-    '<p class="small muted">Approving signs the sheet with your name and today’s date, and saves it as a PDF in the ' + esc(e.year) + ' evaluations folder.</p>', { back: '#/evals' });
+    '<p class="small muted">Approving signs the sheet with your name and today’s date, and saves it as a PDF in the ' + esc(e.year) + ' evaluations folder.</p>', { back: '#/evals?tab=approve' });
   const decide = async decision => {
     if (!needOnline()) return;
     const note = $('#evNote').value.trim();
@@ -198,9 +209,9 @@ route(/^evals\/approve\/([^/]+)$/, async (id) => {
       const signed = Object.assign({}, e, { status: 'Approved', decidedBy: me().name, decidedAt: new Date().toISOString(), leadNote: note });
       const html = decision === 'approve' ? evalSheetHtml(signed, await evalLogo()) : '';
       await api('evalDecision', { id, decision, note, html }, { timeout: 120000 });
-      toast(decision === 'approve' ? 'Approved — ' + e.member + ' was notified.' : 'Sent back to ' + e.member + '.');
+      toast(decision === 'approve' ? 'Approved — ' + e.member + ' will see it in the app.' : 'Sent back to ' + e.member + '.');
       await refreshBoot(false);
-      location.hash = '#/evals';
+      location.hash = '#/evals?tab=approve';
     } catch (err) { toast(err.message, 'bad'); $('#evApprove').disabled = $('#evReturn').disabled = false; }
   };
   $('#evApprove').onclick = () => decide('approve');
@@ -248,7 +259,7 @@ route(/^evals\/year\/(\d{4})$/, async (year) => {
   };
   onClick('[data-wait]', async (e, b) => {
     const ev = evs.find(x => x.id === b.dataset.wait);
-    const r = await formModal({ title: ev.member + ' — ' + ev.form, submit: 'Change lead', intro: 'Waiting for <b>' + esc(ev.lead) + '</b> since ' + fmtDT(ev.submittedAt) + '. If they can’t approve it, pick another lead (they’ll be emailed).',
+    const r = await formModal({ title: ev.member + ' — ' + ev.form, submit: 'Change lead', intro: 'Waiting for <b>' + esc(ev.lead) + '</b> since ' + fmtDT(ev.submittedAt) + '. If they can’t approve it, pick another lead (it moves to their Pending approval tab).',
       values: { lead: ev.leadEmail }, fields: [{ name: 'lead', label: 'Lead', type: 'select', options: evaluators().filter(x => x.email !== ev.memberEmail).map(x => [x.email, x.name]) }],
       actions: [{ label: 'View sheet', value: 'view' }] });
     if (!r) return;

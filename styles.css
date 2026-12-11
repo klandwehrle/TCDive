@@ -306,3 +306,9 @@ body.sorting, body.sorting * { cursor: grabbing !important; user-select: none !i
 }
 .card .evalsheet { box-shadow: none; }
 @media print { #printRoot .evalsheet { max-width: none; } }
+
+.apbanner { display: flex; align-items: center; gap: 8px; background: var(--warn-bg); color: var(--ink); border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent);
+  border-radius: 12px; padding: 12px 14px; margin: 0 0 10px; text-decoration: none; font-size: 15px; }
+.apbanner span { margin-left: auto; font-size: 22px; color: var(--muted); }
+.apbanner.bad { background: var(--bad-bg); border-color: color-mix(in srgb, var(--bad) 40%, transparent); }
+.badge { display: inline-block; min-width: 20px; padding: 1px 6px; border-radius: 999px; background: var(--bad); color: #fff; font-size: 12px; line-height: 18px; margin-left: 4px; }
