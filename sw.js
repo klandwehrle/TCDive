@@ -4,7 +4,7 @@
 //   checks for newer files in the background; updates show up the next time the app is opened.
 // - Downloaded PDFs are kept in their own cache and survive app updates.
 // When you change files in web-app/, bump VERSION so phones re-download everything.
-const VERSION = '1.10';
+const VERSION = '1.11';
 const APP_CACHE = 'dti-app-' + VERSION;
 const DOC_CACHE = 'dti-docs';
 const FILES = ['./', 'index.html', 'styles.css', 'config.js', 'app.js', 'admin.js', 'docs.js', 'evals.js', 'cylinders.js', 'manifest.webmanifest',

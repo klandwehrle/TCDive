@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.10';
+const APP_BUILD = '1.11';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -516,18 +516,18 @@ route(/^$/, () => {
   const probs = gear.filter(g => g.LastStatus === 'Missing' || g.LastStatus === 'Damaged').length;
   const never = gear.filter(g => !g.LastStatus).length;
   const need = gear.filter(g => missingReq(g).length).length;
-  const apN = (S.boot.toApprove || []).length, yNow = String(new Date().getFullYear());
-  const backN = (S.boot.myEvals || []).filter(e => e.status === 'Returned' && e.year === yNow && !(S.boot.myEvals || []).some(x => x.formId === e.formId && x.year === yNow && x.status !== 'Returned')).length;
-  setPage('Hi ' + (u.first || ''), (apN ? '<a class="apbanner" href="#/evals?tab=approve">📝 <b>' + apN + ' evaluation' + (apN === 1 ? '' : 's') + '</b> waiting for your approval<span>›</span></a>' : '') +
-    (backN ? '<a class="apbanner bad" href="#/evals">↩ <b>' + backN + ' evaluation' + (backN === 1 ? '' : 's') + '</b> sent back to you — fix and resubmit<span>›</span></a>' : '') +
+  const apN = (S.boot.toAgree || []).length, yNow = String(new Date().getFullYear());
+  const backN = (S.boot.evalsGiven || []).filter(e => e.status === 'Returned').length;
+  setPage('Hi ' + (u.first || ''), (apN ? '<a class="apbanner" href="#/evals">📝 <b>' + apN + ' evaluation' + (apN === 1 ? '' : 's') + '</b> waiting for you to agree<span>›</span></a>' : '') +
+    (backN ? '<a class="apbanner bad" href="#/evals?tab=give">↩ <b>' + backN + ' evaluation' + (backN === 1 ? '' : 's') + '</b> disagreed — review and resend<span>›</span></a>' : '') +
     '<a class="dlbanner" href="#/offline" data-dlstatus></a><div class="tiles">' +
     '<a class="tile primary" href="#/personal"><span class="ico">🤿</span><b>My personal gear</b><span class="sub">' + plural(gear.length, 'item') + (probs ? ' · ' + probs + ' need attention' : need ? ' · ' + need + ' need details' : never ? ' · ' + never + ' not checked yet' : '') + '</span></a>' +
     '<a class="tile primary" href="#/group"><span class="ico">🚒</span><b>Group gear</b><span class="sub">Vehicles, bags, ropes &amp; equipment</span></a>' +
     (function () {
-      const ap = (S.boot.toApprove || []).length, forms = S.boot.evalForms || [], y = String(new Date().getFullYear());
+      const ap = (S.boot.toAgree || []).length, forms = S.boot.evalForms || [], y = String(new Date().getFullYear());
       const done = forms.filter(f => (S.boot.myEvals || []).some(e => e.formId === f.id && e.year === y && e.status === 'Approved')).length;
-      return '<a class="tile' + (ap ? ' primary' : '') + '" href="#/evals' + (ap ? '?tab=approve' : '') + '"><span class="ico">✅</span><b>Skills evaluations</b><span class="sub">' +
-        (ap ? '<b>' + ap + ' to approve</b> · ' : '') + done + ' of ' + forms.length + ' required done in ' + y + '</span></a>';
+      return '<a class="tile' + (ap ? ' primary' : '') + '" href="#/evals"><span class="ico">✅</span><b>Skills evaluations</b><span class="sub">' +
+        (ap ? '<b>' + ap + ' to agree</b> · ' : '') + done + ' of ' + forms.length + ' required done in ' + y + '</span></a>';
     })() +
     (function () {
       const cs = (S.boot.cylinders || []).map(c => typeof cylRecalc === 'function' ? cylRecalc(c) : c);

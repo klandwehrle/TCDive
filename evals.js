@@ -5,32 +5,43 @@ const EVAL_ORG = ['Thurston County Dive Rescue', 'Rope Rescue Training'];
 const evalForms = () => (S.boot && S.boot.evalForms) || [];
 const evaluators = () => (S.boot && S.boot.evaluators) || [];
 const thisYear = () => String(new Date().getFullYear());
+const toAgree = () => (S.boot && S.boot.toAgree) || [];
+const evalsGiven = () => (S.boot && S.boot.evalsGiven) || [];
+const evalMembers = () => ((S.boot && S.boot.members) || []).filter(m => m.email !== me().email);
 const evalStatusOrder = { Approved: 3, Pending: 2, Returned: 1 };
 
-/** My record for a form in a year (approved wins, then pending, then sent back). */
+
+/* Flow: an evaluator (anyone in the Admins tab) picks a member and fills in the sheet → the member sees it on their home
+   screen and agrees (saved, PDF to Drive) or disagrees with a note (back to the evaluator to fix and resend). */
+const byStatus = (a, b) => (evalStatusOrder[b.status] || 0) - (evalStatusOrder[a.status] || 0) || String(b.submittedAt).localeCompare(String(a.submittedAt));
+
+/** My record for a form in a year (agreed wins, then waiting, then disagreed). */
 function myEval(formId, year) {
-  return ((S.boot && S.boot.myEvals) || []).filter(e => e.formId === formId && e.year === year)
-    .sort((a, b) => (evalStatusOrder[b.status] || 0) - (evalStatusOrder[a.status] || 0) || String(b.submittedAt).localeCompare(String(a.submittedAt)))[0] || null;
+  return ((S.boot && S.boot.myEvals) || []).filter(e => e.formId === formId && e.year === year).sort(byStatus)[0] || null;
+}
+/** The newest sheet I gave this member for a form this year. */
+function givenEval(memberEmail, formId, year) {
+  return evalsGiven().filter(e => e.memberEmail === memberEmail && e.formId === formId && e.year === year).sort(byStatus)[0] || null;
 }
 
-/** Shows a submitted evaluation straight away, before it uploads. */
+/** Shows a sent evaluation straight away, before it uploads. */
 function applyEvalLocal(op) {
   if (!S.boot) return;
-  const list = S.boot.myEvals = S.boot.myEvals || [];
+  const list = S.boot.evalsGiven = S.boot.evalsGiven || [];
   const form = evalForms().find(f => f.id === op.formId) || {};
-  const lead = evaluators().find(x => x.email === op.leadEmail) || { name: op.leadEmail };
-  const rec = { id: op.evalId, formId: op.formId, form: form.title, year: op.date.slice(0, 4), date: op.date, member: me().name, memberEmail: me().email,
-    lead: lead.name, leadEmail: op.leadEmail, results: op.results, comments: op.comments, status: 'Pending', submittedAt: op.queuedAt || new Date().toISOString(),
-    snapshot: form, pending: true };
+  const m = evalMembers().find(x => x.email === op.memberEmail) || { name: op.memberEmail };
+  const rec = { id: op.evalId, formId: op.formId, form: form.title, year: op.date.slice(0, 4), date: op.date, member: m.name, memberEmail: op.memberEmail,
+    lead: me().name, leadEmail: me().email, results: op.results, comments: op.comments, status: 'Pending', submittedAt: op.queuedAt || new Date().toISOString(),
+    leadNote: '', snapshot: Object.assign({}, form, { by: 'evaluator' }), pending: true };
   const i = list.findIndex(e => e.id === op.evalId);
   if (i >= 0) { if (list[i].status !== 'Approved') list[i] = Object.assign(list[i], rec); } else list.push(rec);
 }
 
-function evalChip(e) {
-  if (!e) return '<span class="chip warn">Required</span>';
+function evalChip(e, forEvaluator) {
+  if (!e) return forEvaluator ? '<span class="chip">Not started</span>' : '<span class="chip warn">Required</span>';
   if (e.status === 'Approved') return '<span class="chip good">✓ ' + ddmmyy(e.decidedAt || e.date) + '</span>';
-  if (e.status === 'Returned') return '<span class="chip bad">Sent back</span>';
-  return '<span class="chip warn">Waiting for approval</span>';
+  if (e.status === 'Returned') return '<span class="chip bad">' + (forEvaluator ? 'Disagreed' : 'You disagreed') + '</span>';
+  return '<span class="chip warn">' + (forEvaluator ? 'Waiting for member' : 'Agree needed') + '</span>';
 }
 
 /* ---------- the paper-style sheet (used on screen, for printing and for the PDF) ---------- */
@@ -50,7 +61,13 @@ function evalSheetHtml(e, logo) {
   const mark = (want, got) => '<td style="' + B + 'width:44px;text-align:center;font-size:15px;font-weight:bold;' + (got === want ? (want === 'Pass' ? 'color:#0a6b33;' : 'color:#b42318;') : '') + '">' + (got === want ? '✔' : '') + '</td>';
   const line = (label, val, w) => '<td style="padding:2px 6px 2px 0;font-weight:bold;font-size:13px;white-space:nowrap">' + label + '</td><td style="border-bottom:1px solid #000;font-size:13px;padding:2px 4px;width:' + w + '">' + esc(val) + '</td>';
   const approved = e.status === 'Approved';
-  const leadSign = approved ? esc(e.decidedBy || e.lead) + '<div style="font-size:9.5px;color:#333">Approved in app</div>' : '<span style="color:#9a5b00">' + (e.status === 'Returned' ? 'Sent back' : 'Awaiting approval') + ' — ' + esc(e.lead) + '</span>';
+  const byEvaluator = !!(e.snapshot && e.snapshot.by === 'evaluator');
+  const leadSign = byEvaluator ? esc(e.lead) + '<div style="font-size:9.5px;color:#333">Evaluated in app</div>'
+    : approved ? esc(e.decidedBy || e.lead) + '<div style="font-size:9.5px;color:#333">Approved in app</div>' : '<span style="color:#9a5b00">' + (e.status === 'Returned' ? 'Sent back' : 'Awaiting approval') + ' — ' + esc(e.lead) + '</span>';
+  const leadDate = byEvaluator ? ddmmyy(e.submittedAt || e.date) : approved ? ddmmyy(e.decidedAt) : '';
+  const memberSign = esc(e.member) + '<div style="font-size:9.5px;color:' + (byEvaluator && !approved ? '#9a5b00' : '#333') + '">' +
+    (!byEvaluator ? 'Submitted in app' : approved ? 'Agreed in app' : e.status === 'Returned' ? 'Disagreed' : 'Waiting to agree') + '</div>';
+  const memberDate = byEvaluator ? (approved ? ddmmyy(e.decidedAt) : '') : ddmmyy(e.submittedAt || e.date);
   return '<div class="evalsheet" style="font-family:\'Times New Roman\',Times,serif;color:#000;background:#fff;max-width:7.6in;margin:0 auto;padding:6px 4px">' +
     '<table style="width:100%;border-collapse:collapse;border-bottom:3px solid #000;margin-bottom:8px"><tr>' +
     '<td style="width:96px;padding-bottom:6px">' + (logo !== null ? '<img src="' + esc(logo || 'icons/logo-tcdr.png') + '" alt="" style="width:88px;height:auto;display:block">' : '') + '</td>' +
@@ -68,12 +85,12 @@ function evalSheetHtml(e, logo) {
       mark('Pass', (e.results || [])[i]) + mark('Fail', (e.results || [])[i]) + '</tr>').join('') + '</table>' +
     '<div style="margin-top:12px;font-weight:bold;font-size:13px">Evaluator/Candidate Comments:</div>' +
     '<div style="border-bottom:1px solid #000;min-height:20px;font-size:12px;padding:3px 2px;white-space:pre-wrap">' + esc(e.comments || '') + '</div>' +
-    (e.leadNote && approved ? '<div style="border-bottom:1px solid #000;font-size:12px;padding:3px 2px"><b>Lead:</b> ' + esc(e.leadNote) + '</div>' : '') +
+    (e.leadNote && approved ? '<div style="border-bottom:1px solid #000;font-size:12px;padding:3px 2px"><b>' + (byEvaluator ? 'Candidate' : 'Lead') + ':</b> ' + esc(e.leadNote) + '</div>' : '') +
     '<table style="width:100%;border-collapse:collapse;margin-top:22px;font-size:12.5px"><tr>' +
     '<td style="border-bottom:1px solid #000;width:34%;padding:2px 4px;vertical-align:bottom">' + leadSign + '</td><td style="width:2%"></td>' +
-    '<td style="border-bottom:1px solid #000;width:13%;padding:2px 4px;vertical-align:bottom">' + (approved ? ddmmyy(e.decidedAt) : '') + '</td><td style="width:2%"></td>' +
-    '<td style="border-bottom:1px solid #000;width:32%;padding:2px 4px;vertical-align:bottom">' + esc(e.member) + '<div style="font-size:9.5px;color:#333">Submitted in app</div></td><td style="width:2%"></td>' +
-    '<td style="border-bottom:1px solid #000;width:13%;padding:2px 4px;vertical-align:bottom">' + ddmmyy(e.submittedAt || e.date) + '</td></tr>' +
+    '<td style="border-bottom:1px solid #000;width:13%;padding:2px 4px;vertical-align:bottom">' + leadDate + '</td><td style="width:2%"></td>' +
+    '<td style="border-bottom:1px solid #000;width:32%;padding:2px 4px;vertical-align:bottom">' + memberSign + '</td><td style="width:2%"></td>' +
+    '<td style="border-bottom:1px solid #000;width:13%;padding:2px 4px;vertical-align:bottom">' + memberDate + '</td></tr>' +
     '<tr style="font-weight:bold;text-align:center"><td>Evaluator (Print &amp; Sign)</td><td></td><td>Date</td><td></td><td>Candidate</td><td></td><td>Date</td></tr></table>' +
     '<div style="margin-top:14px;font-size:9px;color:#555;text-align:right">Form ' + esc(f.version || '') + ' · Record ' + esc(e.id) + ' · Dates dd/mm/yy</div></div>';
 }
@@ -87,59 +104,100 @@ function printSheets(htmls) {
   setTimeout(() => window.print(), 300);
 }
 
-/* ---------- member: list ---------- */
+
+/* ---------- list ---------- */
 const isEvaluator = () => evaluators().some(x => x.email === me().email);
 
 route(/^evals$/, (q) => {
   const y = thisYear();
-  const approve = (S.boot.toApprove || []).slice().sort((a, b) => String(a.submittedAt).localeCompare(String(b.submittedAt)));
-  const lead = isEvaluator() || approve.length;
-  const tab = lead && q && q.tab === 'approve' ? 'approve' : 'mine';
+  const ev = isEvaluator();
+  const tab = ev && q && q.tab === 'give' ? 'give' : 'mine';
+  const agree = toAgree().slice().sort((a, b) => String(a.submittedAt).localeCompare(String(b.submittedAt)));
+  const back = evalsGiven().filter(e => e.status === 'Returned');
   const done = evalForms().filter(f => (myEval(f.id, y) || {}).status === 'Approved').length;
-  const tabs = lead ? '<div class="tabs noprint"><button data-tab="mine" class="' + (tab === 'mine' ? 'on' : '') + '">My evaluations</button>' +
-    '<button data-tab="approve" class="' + (tab === 'approve' ? 'on' : '') + '">Pending approval' + (approve.length ? ' <span class="badge">' + approve.length + '</span>' : '') + '</button></div>' : '';
-  const approveHtml = approve.length ? '<div class="list">' + approve.map(e => {
-      const fails = (e.results || []).filter(x => x === 'Fail').length;
-      return '<a class="li" href="#/evals/approve/' + encodeURIComponent(e.id) + '"><div class="grow"><div class="t">' + esc(e.member) + ' — ' + esc(e.form) + '</div><div class="s">Evaluated ' + ddmmyy(e.date) + ' · ' +
-        ((e.results || []).length - fails) + ' pass, ' + fails + ' fail · submitted ' + fmtDT(e.submittedAt) + '</div></div><span class="chip warn">Review</span><span class="chev">›</span></a>';
-    }).join('') + '</div><p class="small muted">Members who pick you as their lead show up here. Open one to approve it or send it back with a note.</p>'
-    : '<div class="empty card">Nothing waiting for your approval. When a member picks you as the lead on an evaluation, it shows up here.</div>';
-  const mineHtml = '<div class="section-title"><span>Required evaluations — ' + y + '</span><span class="chip' + (done === evalForms().length && done ? ' good' : '') + '">' + done + ' of ' + evalForms().length + '</span></div>' +
+  const tabs = ev ? '<div class="tabs noprint"><button data-tab="mine" class="' + (tab === 'mine' ? 'on' : '') + '">My evaluations' + (agree.length ? ' <span class="badge">' + agree.length + '</span>' : '') + '</button>' +
+    '<button data-tab="give" class="' + (tab === 'give' ? 'on' : '') + '">Evaluate members' + (back.length ? ' <span class="badge">' + back.length + '</span>' : '') + '</button></div>' : '';
+
+  const sumLine = e => { const f = (e.results || []).filter(x => x === 'Fail').length; return ((e.results || []).length - f) + ' pass, ' + f + ' fail'; };
+  const mineHtml = (agree.length ? '<div class="section-title"><span>Waiting for you to agree</span><span class="chip warn">' + agree.length + '</span></div><div class="list">' +
+      agree.map(e => '<a class="li" href="#/evals/agree/' + encodeURIComponent(e.id) + '"><div class="grow"><div class="t">' + esc(e.form) + '</div><div class="s">Evaluated by ' + esc(e.lead) + ' · ' + ddmmyy(e.date) + ' · ' + sumLine(e) + '</div></div><span class="chip warn">Review</span><span class="chev">›</span></a>').join('') + '</div>' : '') +
+    '<div class="section-title"><span>Required evaluations — ' + y + '</span><span class="chip' + (done === evalForms().length && done ? ' good' : '') + '">' + done + ' of ' + evalForms().length + '</span></div>' +
     '<div class="list">' + evalForms().map(f => {
       const e = myEval(f.id, y);
-      const sub = !e ? plural(f.skills.length, 'skill') : e.status === 'Approved' ? 'Approved by ' + esc(e.decidedBy || e.lead) :
-        e.status === 'Returned' ? 'Sent back by ' + esc(e.decidedBy || e.lead) + (e.leadNote ? ': ' + esc(e.leadNote) : '') : 'Waiting for ' + esc(e.lead) + ' to approve in the app' + (e.pending ? ' · uploads when you have signal' : '');
-      return '<a class="li" href="#/evals/do/' + encodeURIComponent(f.id) + '"><div class="grow"><div class="t">' + esc(f.title) + '</div><div class="s">' + sub + '</div></div>' + evalChip(e) + '<span class="chev">›</span></a>';
+      if (!e) return '<div class="li"><div class="grow"><div class="t">' + esc(f.title) + '</div><div class="s">Not done yet — an evaluator starts this sheet with you</div></div>' + evalChip(null) + '</div>';
+      const sub = e.status === 'Approved' ? 'Evaluated by ' + esc(e.lead) + ' · you agreed ' + ddmmyy(e.decidedAt) :
+        e.status === 'Returned' ? 'You disagreed: ' + esc(e.leadNote) + ' · back with ' + esc(e.lead) : 'Evaluated by ' + esc(e.lead) + ' · tap to review and agree';
+      const href = e.status === 'Pending' ? '#/evals/agree/' : '#/evals/view/';
+      return '<a class="li" href="' + href + encodeURIComponent(e.id) + '"><div class="grow"><div class="t">' + esc(f.title) + '</div><div class="s">' + sub + '</div></div>' + evalChip(e) + '<span class="chev">›</span></a>';
     }).join('') + (evalForms().length ? '' : '<div class="empty">No evaluation forms yet.</div>') + '</div>' +
-    '<p class="small muted">All ' + evalForms().length + ' evaluations are required every year. Fill one in with your lead, mark each skill Pass or Fail, pick the lead and submit — it goes to their Pending approval tab in the app.</p>';
-  setPage('Skills evaluations', tabs + (tab === 'approve' ? approveHtml : mineHtml) +
+    '<p class="small muted">All ' + evalForms().length + ' evaluations are required every year. Your evaluator fills in the sheet with you; it then shows up here for you to agree to.</p>';
+
+  const waiting = evalsGiven().filter(e => e.status === 'Pending').sort((a, b) => String(b.submittedAt).localeCompare(String(a.submittedAt)));
+  const agreed = evalsGiven().filter(e => e.status === 'Approved' && e.year === y).sort((a, b) => String(b.decidedAt).localeCompare(String(a.decidedAt)));
+  const row = (e, chip) => '<a class="li" href="#/evals/do/' + encodeURIComponent(e.formId) + '?member=' + encodeURIComponent(e.memberEmail) + '"><div class="grow"><div class="t">' + esc(e.member) + ' — ' + esc(e.form) + '</div><div class="s">' +
+    (e.status === 'Returned' ? '<b>Disagreed:</b> ' + esc(e.leadNote) : e.status === 'Approved' ? 'Agreed ' + ddmmyy(e.decidedAt) : 'Sent ' + fmtDT(e.submittedAt) + (e.pending ? ' · uploads when you have signal' : '')) + '</div></div>' + chip + '<span class="chev">›</span></a>';
+  const giveHtml = '<a class="btn primary block" href="#/evals/new">+ Start an evaluation</a>' +
+    (back.length ? '<div class="section-title"><span>Disagreed — review and resend</span><span class="chip bad">' + back.length + '</span></div><div class="list">' + back.map(e => row(e, evalChip(e, true))).join('') + '</div>' : '') +
+    '<div class="section-title"><span>Waiting for the member to agree</span><span class="chip">' + waiting.length + '</span></div>' +
+    (waiting.length ? '<div class="list">' + waiting.map(e => row(e, evalChip(e, true))).join('') + '</div>' : '<div class="empty card">Nothing waiting.</div>') +
+    (agreed.length ? '<div class="section-title"><span>Agreed in ' + y + '</span><span class="chip good">' + agreed.length + '</span></div><div class="list">' +
+      agreed.map(e => '<a class="li" href="#/evals/view/' + encodeURIComponent(e.id) + '"><div class="grow"><div class="t">' + esc(e.member) + ' — ' + esc(e.form) + '</div><div class="s">Agreed ' + ddmmyy(e.decidedAt) + '</div></div>' + evalChip(e, true) + '<span class="chev">›</span></a>').join('') + '</div>' : '') +
+    '<p class="small muted">Pick the member, mark each skill Pass or Fail and send it. The member agrees to it in the app; if they disagree, it comes back here with their note.</p>';
+
+  setPage('Skills evaluations', tabs + (tab === 'give' ? giveHtml : mineHtml) +
     (isAdmin() ? '<div class="btns" style="margin-top:12px"><a class="btn" href="#/evals/year/' + y + '">All members by year</a><a class="btn" href="#/admin/evalforms">Edit forms</a></div>' : ''),
   { back: '#/', refreshable: true });
-  onClick('[data-tab]', (e, b) => { location.replace('#/evals' + (b.dataset.tab === 'approve' ? '?tab=approve' : '')); });
+  onClick('[data-tab]', (e, b) => { location.replace('#/evals' + (b.dataset.tab === 'give' ? '?tab=give' : '')); });
 });
 
-/* ---------- member: fill in ---------- */
-route(/^evals\/do\/([^/]+)$/, (formId, q) => {
-  const f = evalForms().find(x => x.id === formId);
-  if (!f) { location.replace('#/evals'); return; }
+/* ---------- evaluator: pick member, then sheet ---------- */
+route(/^evals\/new$/, (q) => {
+  if (!isEvaluator()) { location.replace('#/evals'); return; }
   const y = thisYear();
-  const existing = myEval(formId, y);
-  if (existing && existing.status === 'Approved') { location.replace('#/evals/view/' + encodeURIComponent(existing.id)); return; }
-  if (existing && existing.status === 'Pending' && !(q && q.edit)) {
-    setPage(f.title, '<div class="lastfound"><b class="h">Waiting for ' + esc(existing.lead) + ' to approve</b>Submitted ' + fmtDT(existing.submittedAt) + '. ' +
-      (existing.pending ? 'It uploads when this phone has signal.' : 'It’s in their Pending approval tab in the app.') + '</div>' +
-      '<div class="card" style="padding:8px">' + evalSheetHtml(existing, '') + '</div>' +
-      '<div class="btns"><a class="btn" href="#/evals/do/' + encodeURIComponent(formId) + '?edit=1">Change and resubmit</a></div>', { back: '#/evals' });
+  const member = q && q.member ? evalMembers().find(m => m.email === q.member) : null;
+  if (!member) {
+    const draw = (filter) => {
+      const f = (filter || '').toLowerCase();
+      const list = evalMembers().filter(m => !f || m.name.toLowerCase().includes(f) || m.email.includes(f));
+      $('#evMemList').innerHTML = list.map(m => '<a class="li" href="#/evals/new?member=' + encodeURIComponent(m.email) + '"><div class="grow"><div class="t">' + esc(m.name) + '</div><div class="s">' + esc(m.email) + '</div></div><span class="chev">›</span></a>').join('') ||
+        '<div class="empty">No member matches “' + esc(filter) + '”.</div>';
+    };
+    setPage('Who are you evaluating?', '<input type="search" id="evMemSearch" placeholder="Type a name" autocomplete="off" style="margin-bottom:10px"><div class="list" id="evMemList"></div>' +
+      (evalMembers().length ? '' : '<p class="small muted">The member list downloads when the app is opened with signal.</p>'), { back: '#/evals?tab=give' });
+    draw('');
+    $('#evMemSearch').oninput = e => draw(e.target.value);
     return;
   }
-  const key = 'eval:' + formId;
-  const d = S.drafts[key] || (S.drafts[key] = existing ? { results: existing.results.slice(), comments: existing.comments || '', lead: existing.leadEmail, date: existing.date }
-    : { results: f.skills.map(() => ''), comments: '', lead: '', date: todayISO() });
+  setPage(member.name, '<p class="small muted" style="margin-top:0">Pick the evaluation for <b>' + esc(member.name) + '</b> (' + y + ').</p><div class="list">' + evalForms().map(f => {
+    const e = givenEval(member.email, f.id, y);
+    return '<a class="li" href="#/evals/do/' + encodeURIComponent(f.id) + '?member=' + encodeURIComponent(member.email) + '"><div class="grow"><div class="t">' + esc(f.title) + '</div><div class="s">' + plural(f.skills.length, 'skill') +
+      (e && e.status === 'Approved' ? ' · agreed ' + ddmmyy(e.decidedAt) + ' (tap to evaluate again)' : '') + '</div></div>' + evalChip(e, true) + '<span class="chev">›</span></a>';
+  }).join('') + '</div><a class="btn block" href="#/evals/new">Pick a different member</a>', { back: '#/evals/new' });
+});
+
+route(/^evals\/do\/([^/]+)$/, (formId, q) => {
+  const f = evalForms().find(x => x.id === formId);
+  const member = q && q.member ? evalMembers().find(m => m.email === q.member) : null;
+  if (!f || !isEvaluator() || !member) { location.replace(isEvaluator() ? '#/evals/new' : '#/evals'); return; }
+  const y = thisYear();
+  const prev = givenEval(member.email, formId, y);
+  const existing = prev && prev.status !== 'Approved' ? prev : null;
+  if (existing && existing.status === 'Pending' && !(q && q.edit)) {
+    setPage(f.title, '<div class="lastfound"><b class="h">Waiting for ' + esc(member.name) + ' to agree</b>Sent ' + fmtDT(existing.submittedAt) + '. ' +
+      (existing.pending ? 'It uploads when this phone has signal.' : 'It’s on their home screen in the app.') + '</div>' +
+      '<div class="card" style="padding:8px">' + evalSheetHtml(existing, '') + '</div>' +
+      '<div class="btns"><a class="btn" href="#/evals/do/' + encodeURIComponent(formId) + '?member=' + encodeURIComponent(member.email) + '&edit=1">Change and resend</a></div>', { back: '#/evals?tab=give' });
+    return;
+  }
+  const key = 'eval:' + formId + ':' + member.email;
+  const d = S.drafts[key] || (S.drafts[key] = existing ? { results: existing.results.slice(), comments: existing.comments || '', date: existing.date }
+    : { results: f.skills.map(() => ''), comments: '', date: todayISO() });
   if (d.results.length !== f.skills.length) d.results = f.skills.map((s, i) => d.results[i] || '');
-  const leads = evaluators().filter(x => x.email !== me().email);
   const draw = () => {
     const done = d.results.filter(Boolean).length;
-    setPage(f.title, (existing && existing.status === 'Returned' ? '<div class="err-msg"><b>Sent back by ' + esc(existing.decidedBy || existing.lead) + ':</b> ' + esc(existing.leadNote) + '</div>' : '') +
+    setPage(f.title, '<div class="card"><div class="small muted">Evaluating</div><b>' + esc(member.name) + '</b><div class="small muted">Evaluator: ' + esc(me().name) + '</div></div>' +
+      (existing && existing.status === 'Returned' ? '<div class="err-msg"><b>' + esc(member.name) + ' disagreed:</b> ' + esc(existing.leadNote) + '</div>' : '') +
+      (prev && prev.status === 'Approved' ? '<div class="lastfound"><b class="h">Already agreed ' + ddmmyy(prev.decidedAt) + '</b>Sending this starts a new evaluation for ' + y + '.</div>' : '') +
       '<div class="card small"><div style="font-weight:700;margin-bottom:6px">' + esc(f.heading) + '</div>' +
       '<div><b>Standard:</b> ' + esc(f.standard) + '</div><div><b>Task:</b> ' + esc(f.task) + '</div><div><b>Performance outcome:</b> ' + esc(f.outcome) + '</div><div><b>Conditions:</b> ' + esc(f.conditions) + '</div></div>' +
       '<div class="section-title"><span>' + esc(f.testName || 'Skills') + '</span><span>' + done + ' of ' + f.skills.length + '</span></div>' +
@@ -147,24 +205,19 @@ route(/^evals\/do\/([^/]+)$/, (formId, q) => {
         '<div class="seg evseg" data-i="' + i + '"><button type="button" data-v="Pass" class="good' + (d.results[i] === 'Pass' ? ' on' : '') + '">Pass</button><button type="button" data-v="Fail" class="bad' + (d.results[i] === 'Fail' ? ' on' : '') + '">Fail</button></div></div>').join('') + '</div>' +
       '<label class="f"><span>Evaluation date</span><input type="date" id="evDate" value="' + esc(d.date) + '" max="' + todayISO() + '"></label>' +
       '<label class="f"><span>Evaluator / candidate comments</span><textarea id="evComments" rows="3">' + esc(d.comments) + '</textarea></label>' +
-      '<label class="f"><span>Lead who ran this evaluation *</span><select id="evLead"><option value="">— choose —</option>' + leads.map(l => '<option value="' + esc(l.email) + '"' + (l.email === d.lead ? ' selected' : '') + '>' + esc(l.name) + '</option>').join('') + '</select>' +
-      '<div class="help">It goes to their Pending approval tab in the app.' + (leads.length ? '' : ' <b>No leads are set up yet — an admin adds them in the sheet’s Admins tab.</b>') + '</div></label>' +
-      '<div class="submitbar"><div class="inner"><div class="grow progress"><b>' + done + ' of ' + f.skills.length + '</b> marked</div><button class="btn primary" id="evSubmit">Submit for approval</button></div></div>',
-    { back: '#/evals', keepScroll: true });
+      '<div class="submitbar"><div class="inner"><div class="grow progress"><b>' + done + ' of ' + f.skills.length + '</b> marked</div><button class="btn primary" id="evSubmit">Send to ' + esc(member.name.split(' ')[0]) + ' to agree</button></div></div>',
+    { back: '#/evals/new?member=' + encodeURIComponent(member.email), keepScroll: true });
     $$('.evseg button').forEach(b => b.onclick = () => { const i = +b.parentElement.dataset.i; d.results[i] = d.results[i] === b.dataset.v ? '' : b.dataset.v; saveDrafts(); keepScrollRender(draw); });
     $('#evDate').onchange = e => { d.date = e.target.value; saveDrafts(); };
     $('#evComments').oninput = e => { d.comments = e.target.value; saveDrafts(); };
-    $('#evLead').onchange = e => { d.lead = e.target.value; saveDrafts(); };
     $('#evSubmit').onclick = () => {
       const miss = d.results.findIndex(x => !x);
       if (miss >= 0) { toast('Mark every skill Pass or Fail.', 'bad'); const el = $('#sk-' + miss); if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); } return; }
-      if (!d.lead) { toast('Pick the lead who ran the evaluation.', 'bad'); $('#evLead').focus(); return; }
       if (!/^\d{4}-\d\d-\d\d$/.test(d.date)) { toast('Enter the evaluation date.', 'bad'); return; }
-      const lead = leads.find(l => l.email === d.lead);
-      enqueue({ kind: 'evaluation', evalId: existing && existing.status !== 'Approved' ? existing.id : uid('EV'), formId, date: d.date, results: d.results.slice(), comments: d.comments.trim(), leadEmail: d.lead, appUrl: appBase() });
+      enqueue({ kind: 'evaluation', evalId: existing ? existing.id : uid('EV'), formId, memberEmail: member.email, date: d.date, results: d.results.slice(), comments: d.comments.trim(), appUrl: appBase() });
       dropDraft(key);
-      toast('Sent to ' + (lead ? lead.name : 'the lead') + ' for approval.');
-      location.hash = '#/evals';
+      toast('Sent to ' + member.name + ' to agree.');
+      location.hash = '#/evals?tab=give';
     };
   };
   window.scrollTo(0, 0);
@@ -173,50 +226,52 @@ route(/^evals\/do\/([^/]+)$/, (formId, q) => {
 
 /* ---------- view / print one sheet ---------- */
 function findEval(id) {
-  const pools = [(S.boot && S.boot.myEvals) || [], (S.boot && S.boot.toApprove) || [], (S.evalYear && S.evalYear.evals) || []];
+  const pools = [(S.boot && S.boot.myEvals) || [], toAgree(), evalsGiven(), (S.evalYear && S.evalYear.evals) || []];
   for (const p of pools) { const e = p.find(x => x.id === id); if (e) return e; }
   return null;
 }
 route(/^evals\/view\/([^/]+)$/, (id) => {
   const e = findEval(id);
   if (!e) { setPage('Evaluation', '<div class="empty card">Not found on this phone. Sync and try again.</div>', { back: '#/evals' }); return; }
-  const back = S.evalYear && S.evalYear.evals.some(x => x.id === id) && e.memberEmail !== me().email ? '#/evals/year/' + e.year : '#/evals';
+  const back = S.evalYear && S.evalYear.evals.some(x => x.id === id) && e.memberEmail !== me().email && e.leadEmail !== me().email ? '#/evals/year/' + e.year
+    : e.memberEmail === me().email ? '#/evals' : '#/evals?tab=give';
   setPage(e.form, '<div class="btns noprint" style="margin-bottom:10px"><button class="btn" id="evPrint">Print / Save PDF</button></div><div class="card" style="padding:8px">' + evalSheetHtml(e, '') + '</div>', { back, noVersion: true });
   $('#evPrint').onclick = async () => printSheets([evalSheetHtml(e, await evalLogo())]);
 });
 
-/* ---------- lead: approve ---------- */
-route(/^evals\/approve\/([^/]+)$/, async (id) => {
-  let e = (S.boot.toApprove || []).find(x => x.id === id);
-  if (!e && navigator.onLine !== false) { try { await refreshBoot(false); } catch (x) { /* offline */ } e = (S.boot.toApprove || []).find(x => x.id === id); }
+/* ---------- member: agree ---------- */
+route(/^evals\/agree\/([^/]+)$/, async (id) => {
+  let e = toAgree().find(x => x.id === id);
+  if (!e && navigator.onLine !== false) { try { await refreshBoot(false); } catch (x) { /* offline */ } e = toAgree().find(x => x.id === id); }
   if (!e) {
     const mine = findEval(id);
-    setPage('Approve evaluation', '<div class="empty card">' + (mine && mine.status !== 'Pending' ? 'This evaluation was already ' + mine.status.toLowerCase() + '.' : 'Nothing waiting for your approval here. It may have been approved already, or it’s assigned to another lead.') + '</div><a class="btn block" href="#/evals">Skills evaluations</a>', { back: '#/evals' });
+    setPage('Evaluation', '<div class="empty card">' + (mine && mine.status === 'Approved' ? 'You already agreed to this evaluation.' : mine && mine.status === 'Returned' ? 'You disagreed with this one; it’s back with ' + esc(mine.lead) + '.' : 'Nothing waiting for you here.') + '</div><a class="btn block" href="#/evals">Skills evaluations</a>', { back: '#/evals' });
     return;
   }
   const fails = e.results.filter(x => x === 'Fail').length;
-  setPage('Approve evaluation', '<div class="card"><b>' + esc(e.member) + '</b> — ' + esc(e.form) + '<div class="small muted">Evaluated ' + ddmmyy(e.date) + ' · ' + (e.results.length - fails) + ' pass, ' + fails + ' fail</div></div>' +
+  setPage('Review your evaluation', '<div class="card"><b>' + esc(e.form) + '</b><div class="small muted">Evaluated by ' + esc(e.lead) + ' · ' + ddmmyy(e.date) + ' · ' + (e.results.length - fails) + ' pass, ' + fails + ' fail</div></div>' +
     '<div class="card" style="padding:8px">' + evalSheetHtml(e, '') + '</div>' +
-    '<label class="f"><span>Note (optional when approving, required when sending back)</span><textarea id="evNote" rows="2"></textarea></label>' +
-    '<div class="btns"><button class="btn primary" id="evApprove">✓ Approve</button><button class="btn danger" id="evReturn">Send back</button></div>' +
-    '<p class="small muted">Approving signs the sheet with your name and today’s date, and saves it as a PDF in the ' + esc(e.year) + ' evaluations folder.</p>', { back: '#/evals?tab=approve' });
+    '<label class="f"><span>Your note (optional when agreeing, required if you disagree)</span><textarea id="evNote" rows="2"></textarea></label>' +
+    '<div class="btns"><button class="btn primary" id="evAgree">✓ I agree</button><button class="btn danger" id="evDisagree">I disagree</button></div>' +
+    '<p class="small muted">Agreeing signs the sheet with your name and today’s date and saves it to the team’s ' + esc(e.year) + ' records. Disagreeing sends it back to ' + esc(e.lead) + ' with your note.</p>', { back: '#/evals' });
   const decide = async decision => {
     if (!needOnline()) return;
     const note = $('#evNote').value.trim();
-    if (decision === 'return' && !note) { toast('Add a note saying what needs to change.', 'bad'); $('#evNote').focus(); return; }
-    $('#evApprove').disabled = $('#evReturn').disabled = true;
+    if (decision === 'disagree' && !note) { toast('Add a note saying what you disagree with.', 'bad'); $('#evNote').focus(); return; }
+    $('#evAgree').disabled = $('#evDisagree').disabled = true;
     try {
       const signed = Object.assign({}, e, { status: 'Approved', decidedBy: me().name, decidedAt: new Date().toISOString(), leadNote: note });
-      const html = decision === 'approve' ? evalSheetHtml(signed, await evalLogo()) : '';
+      const html = decision === 'agree' ? evalSheetHtml(signed, await evalLogo()) : '';
       await api('evalDecision', { id, decision, note, html }, { timeout: 120000 });
-      toast(decision === 'approve' ? 'Approved — ' + e.member + ' will see it in the app.' : 'Sent back to ' + e.member + '.');
+      toast(decision === 'agree' ? 'Agreed and saved.' : 'Sent back to ' + e.lead + '.');
       await refreshBoot(false);
-      location.hash = '#/evals?tab=approve';
-    } catch (err) { toast(err.message, 'bad'); $('#evApprove').disabled = $('#evReturn').disabled = false; }
+      location.hash = '#/evals';
+    } catch (err) { toast(err.message, 'bad'); $('#evAgree').disabled = $('#evDisagree').disabled = false; }
   };
-  $('#evApprove').onclick = () => decide('approve');
-  $('#evReturn').onclick = () => decide('return');
+  $('#evAgree').onclick = () => decide('agree');
+  $('#evDisagree').onclick = () => decide('disagree');
 });
+route(/^evals\/approve\/([^/]+)$/, (id) => { location.replace('#/evals/agree/' + id); });
 
 /* ---------- admin: by year ---------- */
 route(/^evals\/year\/(\d{4})$/, async (year) => {
@@ -225,31 +280,30 @@ route(/^evals\/year\/(\d{4})$/, async (year) => {
   let data;
   try { data = S.evalYear = await api('evalYear', { year }); } catch (e) { setPage('Evaluations', '<div class="err-msg">' + esc(e.message) + '</div>', { back: '#/evals' }); return; }
   const forms = data.forms, evs = data.evals;
-  const best = (email, formId) => evs.filter(e => e.memberEmail === email && e.formId === formId)
-    .sort((a, b) => (evalStatusOrder[b.status] || 0) - (evalStatusOrder[a.status] || 0) || String(b.submittedAt).localeCompare(String(a.submittedAt)))[0];
+  const best = (email, formId) => evs.filter(e => e.memberEmail === email && e.formId === formId).sort(byStatus)[0];
   const approvedOf = email => forms.map(f => best(email, f.id)).filter(e => e && e.status === 'Approved');
   const full = data.members.filter(m => forms.length && approvedOf(m.email).length === forms.length).length;
   const pending = evs.filter(e => e.status === 'Pending');
   setPage('Evaluations ' + year,
     '<div class="card noprint"><label class="f" style="margin:0"><span>Year</span><select id="evYearSel">' + data.years.map(y => '<option' + (y === year ? ' selected' : '') + '>' + y + '</option>').join('') + '</select></label>' +
-    (data.folderUrl ? '<a class="btn block" style="margin-top:10px" href="' + esc(data.folderUrl) + '" target="_blank" rel="noopener">📁 Open ' + year + ' PDF folder in Google Drive</a>' : '<div class="help" style="margin-top:8px">The ' + year + ' Drive folder is created when the first evaluation of the year is approved.</div>') + '</div>' +
-    '<div class="stats"><div class="stat"><b style="color:var(--good)">' + full + '</b><span>of ' + data.members.length + ' members finished all ' + forms.length + '</span></div><div class="stat"><b style="color:var(--bad)">' + (data.members.length - full) + '</b><span>still missing required evaluations</span></div><div class="stat"><b style="color:var(--warn)">' + pending.length + '</b><span>waiting for a lead</span></div></div>' +
+    (data.folderUrl ? '<a class="btn block" style="margin-top:10px" href="' + esc(data.folderUrl) + '" target="_blank" rel="noopener">📁 Open ' + year + ' PDF folder in Google Drive</a>' : '<div class="help" style="margin-top:8px">The ' + year + ' Drive folder is created when the first member agrees to an evaluation that year.</div>') + '</div>' +
+    '<div class="stats"><div class="stat"><b style="color:var(--good)">' + full + '</b><span>of ' + data.members.length + ' members finished all ' + forms.length + '</span></div><div class="stat"><b style="color:var(--bad)">' + (data.members.length - full) + '</b><span>still missing required evaluations</span></div><div class="stat"><b style="color:var(--warn)">' + pending.length + '</b><span>waiting for the member to agree</span></div></div>' +
     '<div class="cgwrap"><table class="cg"><thead><tr><th class="cg-name">Member</th>' + forms.map(f => '<th>' + esc(f.title) + '</th>').join('') + '</tr></thead><tbody>' +
     data.members.map(m => '<tr><th class="cg-name"><button class="linkbtn" style="color:inherit;text-align:left" data-mprint="' + esc(m.email) + '">' + esc(m.name) + '</button>' + (m.pending ? '<div class="tiny muted" style="font-weight:400">not signed up yet</div>' : '') + '</th>' + forms.map(f => {
       const e = best(m.email, f.id);
       if (!e) return '<td class="cg-no"><button disabled style="cursor:default">Not done</button></td>';
-      if (e.status === 'Approved') return '<td class="cg-ok"><button data-ev="' + esc(e.id) + '">✓ ' + ddmmyy(e.decidedAt) + '<small>' + esc(e.decidedBy) + '</small></button></td>';
-      if (e.status === 'Returned') return '<td class="cg-no"><button data-ev="' + esc(e.id) + '">Sent back<small>' + esc(e.decidedBy) + '</small></button></td>';
-      return '<td class="cg-no"><button data-wait="' + esc(e.id) + '">Waiting<small>' + esc(e.lead) + '</small></button></td>';
+      if (e.status === 'Approved') return '<td class="cg-ok"><button data-ev="' + esc(e.id) + '">✓ ' + ddmmyy(e.decidedAt) + '<small>' + esc(e.lead) + '</small></button></td>';
+      if (e.status === 'Returned') return '<td class="cg-no"><button data-ev="' + esc(e.id) + '">Disagreed<small>' + esc(e.lead) + '</small></button></td>';
+      return '<td class="cg-no"><button data-ev="' + esc(e.id) + '">Waiting to agree<small>' + esc(e.lead) + '</small></button></td>';
     }).join('') + '</tr>').join('') + '</tbody></table></div>' +
-    '<p class="small muted noprint">Tap ✓ to view or print a sheet, a member’s name to print all their approved sheets, or “Waiting” to change the lead.</p>' +
-    '<div class="btns noprint"><button class="btn primary" id="evPrintAll"' + (evs.some(e => e.status === 'Approved') ? '' : ' disabled') + '>Print / Save PDF — all approved ' + year + '</button></div>',
+    '<p class="small muted noprint">Tap a cell to view or print that sheet (the small name is the evaluator), or a member’s name to print all their agreed sheets.</p>' +
+    '<div class="btns noprint"><button class="btn primary" id="evPrintAll"' + (evs.some(e => e.status === 'Approved') ? '' : ' disabled') + '>Print / Save PDF — all agreed ' + year + '</button></div>',
   { back: '#/evals', noVersion: true });
   $('#evYearSel').onchange = e => { location.hash = '#/evals/year/' + e.target.value; };
   onClick('[data-ev]', (e, b) => { location.hash = '#/evals/view/' + encodeURIComponent(b.dataset.ev); });
   onClick('[data-mprint]', async (e, b) => {
     const list = approvedOf(b.dataset.mprint);
-    if (!list.length) { toast('No approved evaluations for ' + year + ' yet.', 'bad'); return; }
+    if (!list.length) { toast('No agreed evaluations for ' + year + ' yet.', 'bad'); return; }
     const logo = await evalLogo(); printSheets(list.map(x => evalSheetHtml(x, logo)));
   });
   $('#evPrintAll').onclick = async () => {
@@ -257,23 +311,13 @@ route(/^evals\/year\/(\d{4})$/, async (year) => {
     const list = []; data.members.forEach(m => approvedOf(m.email).forEach(x => list.push(x)));
     printSheets(list.map(x => evalSheetHtml(x, logo)));
   };
-  onClick('[data-wait]', async (e, b) => {
-    const ev = evs.find(x => x.id === b.dataset.wait);
-    const r = await formModal({ title: ev.member + ' — ' + ev.form, submit: 'Change lead', intro: 'Waiting for <b>' + esc(ev.lead) + '</b> since ' + fmtDT(ev.submittedAt) + '. If they can’t approve it, pick another lead (it moves to their Pending approval tab).',
-      values: { lead: ev.leadEmail }, fields: [{ name: 'lead', label: 'Lead', type: 'select', options: evaluators().filter(x => x.email !== ev.memberEmail).map(x => [x.email, x.name]) }],
-      actions: [{ label: 'View sheet', value: 'view' }] });
-    if (!r) return;
-    if (r._action === 'view') { location.hash = '#/evals/view/' + encodeURIComponent(ev.id); return; }
-    if (r.lead === ev.leadEmail || !needOnline()) return;
-    try { await api('evalChangeLead', { id: ev.id, leadEmail: r.lead }); toast('Lead changed and emailed.'); render(); } catch (err) { toast(err.message, 'bad'); }
-  });
 });
 
 /* ---------- admin: edit forms ---------- */
 route(/^admin\/evalforms$/, () => {
   if (!adminGuard()) return;
   const forms = evalForms();
-  setPage('Evaluation forms', '<p class="small muted" style="margin-top:0">These are the check sheets members fill in. Edits apply to new evaluations; sheets already submitted keep the wording they were done with.</p>' +
+  setPage('Evaluation forms', '<p class="small muted" style="margin-top:0">These are the check sheets evaluators fill in. Edits apply to new evaluations; sheets already submitted keep the wording they were done with.</p>' +
     '<div class="list">' + forms.map(f => '<button class="li" data-ef="' + esc(f.id) + '"><div class="grow"><div class="t">' + esc(f.title) + '</div><div class="s">' + plural(f.skills.length, 'skill') + (f.version ? ' · version ' + esc(f.version) : '') + '</div></div><span class="chev">›</span></button>').join('') + '</div>' +
     '<button class="btn block" id="efAdd">+ Add a form</button>', { back: '#/evals' });
   const edit = async f => {
