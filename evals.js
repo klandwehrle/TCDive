@@ -27,7 +27,7 @@ function applyEvalLocal(op) {
 }
 
 function evalChip(e) {
-  if (!e) return '<span class="chip">Not done</span>';
+  if (!e) return '<span class="chip warn">Required</span>';
   if (e.status === 'Approved') return '<span class="chip good">✓ ' + ddmmyy(e.decidedAt || e.date) + '</span>';
   if (e.status === 'Returned') return '<span class="chip bad">Sent back</span>';
   return '<span class="chip warn">Waiting for approval</span>';
@@ -95,14 +95,14 @@ route(/^evals$/, () => {
   setPage('Skills evaluations',
     (approve.length ? '<div class="section-title">To approve <span class="chip warn">' + approve.length + '</span></div><div class="list">' + approve.map(e =>
       '<a class="li" href="#/evals/approve/' + encodeURIComponent(e.id) + '"><div class="grow"><div class="t">' + esc(e.member) + ' — ' + esc(e.form) + '</div><div class="s">Evaluated ' + ddmmyy(e.date) + ' · submitted ' + fmtDT(e.submittedAt) + '</div></div><span class="chev">›</span></a>').join('') + '</div>' : '') +
-    '<div class="section-title"><span>My evaluations — ' + y + '</span><span class="chip' + (done === evalForms().length && done ? ' good' : '') + '">' + done + ' of ' + evalForms().length + '</span></div>' +
+    '<div class="section-title"><span>Required evaluations — ' + y + '</span><span class="chip' + (done === evalForms().length && done ? ' good' : '') + '">' + done + ' of ' + evalForms().length + '</span></div>' +
     '<div class="list">' + evalForms().map(f => {
       const e = myEval(f.id, y);
       const sub = !e ? plural(f.skills.length, 'skill') : e.status === 'Approved' ? 'Approved by ' + esc(e.decidedBy || e.lead) :
         e.status === 'Returned' ? 'Sent back by ' + esc(e.decidedBy || e.lead) + (e.leadNote ? ': ' + esc(e.leadNote) : '') : 'Waiting for ' + esc(e.lead) + (e.pending ? ' · uploads when you have signal' : '');
       return '<a class="li" href="#/evals/do/' + encodeURIComponent(f.id) + '"><div class="grow"><div class="t">' + esc(f.title) + '</div><div class="s">' + sub + '</div></div>' + evalChip(e) + '<span class="chev">›</span></a>';
     }).join('') + (evalForms().length ? '' : '<div class="empty">No evaluation forms yet.</div>') + '</div>' +
-    '<p class="small muted">Evaluations are done once a year. Fill one in with your lead, mark each skill Pass or Fail, pick the lead and submit — they approve it in the app.</p>' +
+    '<p class="small muted">All ' + evalForms().length + ' evaluations are required every year. Fill one in with your lead, mark each skill Pass or Fail, pick the lead and submit — they approve it in the app.</p>' +
     (isAdmin() ? '<div class="btns"><a class="btn" href="#/evals/year/' + y + '">All members by year</a><a class="btn" href="#/admin/evalforms">Edit forms</a></div>' : ''),
   { back: '#/', refreshable: true });
 });
@@ -222,11 +222,11 @@ route(/^evals\/year\/(\d{4})$/, async (year) => {
   setPage('Evaluations ' + year,
     '<div class="card noprint"><label class="f" style="margin:0"><span>Year</span><select id="evYearSel">' + data.years.map(y => '<option' + (y === year ? ' selected' : '') + '>' + y + '</option>').join('') + '</select></label>' +
     (data.folderUrl ? '<a class="btn block" style="margin-top:10px" href="' + esc(data.folderUrl) + '" target="_blank" rel="noopener">📁 Open ' + year + ' PDF folder in Google Drive</a>' : '<div class="help" style="margin-top:8px">The ' + year + ' Drive folder is created when the first evaluation of the year is approved.</div>') + '</div>' +
-    '<div class="stats"><div class="stat"><b style="color:var(--good)">' + full + '</b><span>of ' + data.members.length + ' members finished all ' + forms.length + '</span></div><div class="stat"><b style="color:var(--warn)">' + pending.length + '</b><span>waiting for a lead</span></div></div>' +
+    '<div class="stats"><div class="stat"><b style="color:var(--good)">' + full + '</b><span>of ' + data.members.length + ' members finished all ' + forms.length + '</span></div><div class="stat"><b style="color:var(--bad)">' + (data.members.length - full) + '</b><span>still missing required evaluations</span></div><div class="stat"><b style="color:var(--warn)">' + pending.length + '</b><span>waiting for a lead</span></div></div>' +
     '<div class="cgwrap"><table class="cg"><thead><tr><th class="cg-name">Member</th>' + forms.map(f => '<th>' + esc(f.title) + '</th>').join('') + '</tr></thead><tbody>' +
     data.members.map(m => '<tr><th class="cg-name"><button class="linkbtn" style="color:inherit;text-align:left" data-mprint="' + esc(m.email) + '">' + esc(m.name) + '</button>' + (m.pending ? '<div class="tiny muted" style="font-weight:400">not signed up yet</div>' : '') + '</th>' + forms.map(f => {
       const e = best(m.email, f.id);
-      if (!e) return '<td class="cg-un"><button disabled>—</button></td>';
+      if (!e) return '<td class="cg-no"><button disabled style="cursor:default">Not done</button></td>';
       if (e.status === 'Approved') return '<td class="cg-ok"><button data-ev="' + esc(e.id) + '">✓ ' + ddmmyy(e.decidedAt) + '<small>' + esc(e.decidedBy) + '</small></button></td>';
       if (e.status === 'Returned') return '<td class="cg-no"><button data-ev="' + esc(e.id) + '">Sent back<small>' + esc(e.decidedBy) + '</small></button></td>';
       return '<td class="cg-no"><button data-wait="' + esc(e.id) + '">Waiting<small>' + esc(e.lead) + '</small></button></td>';

@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.8';
+const APP_BUILD = '1.8.1';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -521,7 +521,7 @@ route(/^$/, () => {
       const ap = (S.boot.toApprove || []).length, forms = S.boot.evalForms || [], y = String(new Date().getFullYear());
       const done = forms.filter(f => (S.boot.myEvals || []).some(e => e.formId === f.id && e.year === y && e.status === 'Approved')).length;
       return '<a class="tile' + (ap ? ' primary' : '') + '" href="#/evals"><span class="ico">✅</span><b>Skills evaluations</b><span class="sub">' +
-        (ap ? '<b>' + ap + ' to approve</b> · ' : '') + done + ' of ' + forms.length + ' done in ' + y + '</span></a>';
+        (ap ? '<b>' + ap + ' to approve</b> · ' : '') + done + ' of ' + forms.length + ' required done in ' + y + '</span></a>';
     })() +
     '<a class="tile" href="#/docs"><span class="ico">📄</span><b>Documents</b><span class="sub">' + plural((S.boot.documents || []).length, 'PDF') + ' · SOPs, manuals</span></a>' +
     '<a class="tile" href="#/offline" id="offTile"><span class="ico">📥</span><b>Offline status</b><span class="sub" data-dlstatus></span></a>' +
