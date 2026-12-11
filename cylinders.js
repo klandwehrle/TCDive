@@ -3,6 +3,8 @@
 
 const cylinders = () => (S.boot && S.boot.cylinders) || [];
 const CYL_SOON_DAYS = 60;
+/** Tank types are the ones already used on the team's cylinders (no preset list). */
+const tankTypes = () => Array.from(new Set(cylinders().map(c => String(c.type || '').trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
 
 /** A test is good through the end of the month it comes due (same rule as the server). */
 function cylDue(iso, months) {
@@ -65,7 +67,7 @@ route(/^cyl$/, (q) => {
     const shown = all.filter(c => (filter === 'all' || (filter === 'due' ? ['soon', 'overdue'].includes(cylState(c)) : ['fail', 'condemned'].includes(cylState(c)))) &&
       (!t || [c.serial, c.type, c.owner, cylWhere(c)].join(' ').toLowerCase().includes(t)));
     setPage('Scuba cylinders',
-      (isAdmin() ? '<div class="btns" style="margin-bottom:10px"><button class="btn primary" id="cyAdd">+ Add cylinder</button><button class="btn" id="cyBulk">Add several</button><button class="btn" id="cyPrint">Print list</button></div>' : '') +
+      (isAdmin() ? '<div class="btns" style="margin-bottom:10px"><button class="btn primary" id="cyAdd">+ Add cylinder</button><button class="btn" id="cyBulk">Add several</button><button class="btn" id="cyPrint">Print list</button><button class="btn" id="cyTypes">Tank types</button></div>' : '') +
       '<div class="tabs"><button data-f="all" class="' + (filter === 'all' ? 'on' : '') + '">All (' + counts.all + ')</button><button data-f="due" class="' + (filter === 'due' ? 'on' : '') + '">Due / overdue (' + counts.due + ')</button><button data-f="fail" class="' + (filter === 'fail' ? 'on' : '') + '">Failed (' + counts.fail + ')</button></div>' +
       '<input type="search" id="cySearch" placeholder="Search serial, type, owner, location" value="' + esc(search) + '" style="margin-bottom:10px">' +
       '<div class="list">' + shown.map(c => '<a class="li" href="#/cyl/' + encodeURIComponent(c.id) + '"><span style="font-size:22px">🫧</span><div class="grow"><div class="t">SN ' + esc(c.serial) + '</div>' +
@@ -80,6 +82,7 @@ route(/^cyl$/, (q) => {
       $('#cyAdd').onclick = () => cylEdit(null);
       $('#cyBulk').onclick = cylBulkAdd;
       $('#cyPrint').onclick = () => cylPrint(shown);
+      $('#cyTypes').onclick = cylTypesManager;
     }
   };
   draw();
@@ -154,12 +157,12 @@ async function cylLog(c, test) {
 
 async function cylEdit(c) {
   if (!needOnline()) return;
-  const types = settings().tankTypes || [];
+  let typeVal = c ? c.type || '' : '';
   const owners = settings().owners || [];
   const r = await formModal({ title: c ? 'Edit SN ' + c.serial : 'Add cylinder', submit: c ? 'Save' : 'Add',
     values: c ? Object.assign({}, c) : { status: 'In service' },
     fields: [{ name: 'serial', label: 'Serial number', required: true, autocomplete: 'off' },
-      { name: 'type', label: 'Type of tank', type: 'select', options: [['', '— choose —']].concat(types.map(t => [t, t])) },
+      { type: 'html', html: comboHtml('type', c ? c.type : '', 'Type of tank', 'Start typing, e.g. 80 Aluminum', false) },
       { name: 'owner', label: 'Owner', type: 'select', options: [['', '— choose —']].concat(owners.map(o => [o, o])) },
       { name: 'vehicleId', label: 'Vehicle', type: 'select', options: [['', '— not on a vehicle —']].concat(st().vehicles.map(v => [v.VehicleID, v.Name])) },
       { name: 'location', label: 'Location / notes on where it’s kept', placeholder: 'e.g. Station 31 fill room' },
@@ -167,8 +170,16 @@ async function cylEdit(c) {
       { name: 'lastVisual', label: 'Last visual inspection date', type: 'date' },
       { name: 'hydroYears', label: 'Hydro interval in years (leave blank for the team default of ' + (settings().hydroYears || 5) + ')', type: 'number', min: 1, inputmode: 'numeric' },
       { name: 'status', label: 'Status', type: 'select', options: ['In service', 'Out of service', 'Condemned'] },
-      { name: 'notes', label: 'Notes', type: 'textarea', rows: 2 }] });
+      { name: 'notes', label: 'Notes', type: 'textarea', rows: 2 }],
+    onOpen: form => {
+      const ti = form.querySelector('[name=type]');
+      wireCombo(ti, { options: tankTypes, noun: 'tank type', empty: 'No tank types yet — type one to add it' });
+      const orig = form.onsubmit;
+      form.onsubmit = e => { typeVal = ti.value.trim(); orig(e); };
+    } });
   if (!r) return;
+  const known = tankTypes().find(t => t.toLowerCase() === typeVal.toLowerCase());
+  r.type = known || typeVal;
   try {
     const x = await adminCall('cylSave', { cyl: Object.assign({ id: c ? c.id : '' }, r) }, c ? 'Saved.' : 'Cylinder added.');
     location.hash = '#/cyl/' + encodeURIComponent(x.cyl.id); render();
@@ -205,4 +216,19 @@ async function cylBulkAdd() {
     else toast('Added ' + plural(x.added, 'cylinder') + '.');
     render();
   } catch (err) { /* shown */ }
+}
+
+/* ---------- tank types: rename / merge ---------- */
+async function cylTypesManager() {
+  const counts = {}; cylinders().forEach(c => { const t = String(c.type || '').trim(); if (t) counts[t] = (counts[t] || 0) + 1; });
+  const types = tankTypes();
+  const r = await formModal({ title: 'Tank types', submit: '', intro: types.length ? 'These come from your cylinders — only types you’ve used are listed. Tap one to rename it on every cylinder; rename to another type’s name to merge them. New types are added from a cylinder’s Type field.' : 'No tank types yet. They’re added when you type one on a cylinder.',
+    fields: [{ type: 'html', html: '<div class="list">' + types.map(t => '<button type="button" class="li" data-ttype="' + esc(t) + '"><div class="grow"><div class="t">' + esc(t) + '</div><div class="s">' + plural(counts[t], 'cylinder') + '</div></div><span class="chev">›</span></button>').join('') + '</div>' }],
+    onOpen: form => onClick('[data-ttype]', async (e, b) => {
+      const from = b.dataset.ttype;
+      closeModal();
+      const x = await formModal({ title: 'Rename tank type', values: { to: from }, intro: 'Applies to all ' + plural(counts[from], 'cylinder') + ' of this type.', fields: [{ name: 'to', label: 'Tank type', required: true }] });
+      if (!x || x.to === from || !needOnline()) return;
+      try { const y = await adminCall('cylRenameType', { from, to: x.to }); toast('Renamed on ' + plural(y.changed, 'cylinder') + '.'); render(); } catch (err) { /* shown */ }
+    }, form) });
 }
