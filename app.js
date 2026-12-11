@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.8.2';
+const APP_BUILD = '1.9';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -131,6 +131,8 @@ function applyLocal(op, replay) {
         if ((isMine && owner === me().email) || (!isMine && S.memberView && owner === S.memberView.email)) arr.push(Object.assign({ Active: 'Yes', Order: 500 }, g));
       }
     });
+  } else if (op.kind === 'cylLog') {
+    if (typeof applyCylLocal === 'function') applyCylLocal(op);
   } else if (op.kind === 'evaluation') {
     if (typeof applyEvalLocal === 'function') applyEvalLocal(op);
   } else if (op.kind === 'gearRemove') {
@@ -526,6 +528,13 @@ route(/^$/, () => {
       const done = forms.filter(f => (S.boot.myEvals || []).some(e => e.formId === f.id && e.year === y && e.status === 'Approved')).length;
       return '<a class="tile' + (ap ? ' primary' : '') + '" href="#/evals' + (ap ? '?tab=approve' : '') + '"><span class="ico">✅</span><b>Skills evaluations</b><span class="sub">' +
         (ap ? '<b>' + ap + ' to approve</b> · ' : '') + done + ' of ' + forms.length + ' required done in ' + y + '</span></a>';
+    })() +
+    (function () {
+      const cs = (S.boot.cylinders || []).map(c => typeof cylRecalc === 'function' ? cylRecalc(c) : c);
+      const bad = cs.filter(c => typeof cylState === 'function' && ['fail', 'condemned', 'overdue'].includes(cylState(c))).length;
+      const soon = cs.filter(c => typeof cylState === 'function' && cylState(c) === 'soon').length;
+      return '<a class="tile" href="#/cyl' + (bad || soon ? '?f=' + (bad && cs.some(c => ['fail', 'condemned'].includes(cylState(c))) ? 'fail' : 'due') : '') + '"><span class="ico">🫧</span><b>Scuba cylinders</b><span class="sub">' + plural(cs.length, 'cylinder') +
+        (bad ? ' · <b style="color:var(--bad)">' + bad + ' overdue/failed</b>' : '') + (soon ? ' · ' + soon + ' due soon' : '') + '</span></a>';
     })() +
     '<a class="tile" href="#/docs"><span class="ico">📄</span><b>Documents</b><span class="sub">' + plural((S.boot.documents || []).length, 'PDF') + ' · SOPs, manuals</span></a>' +
     '<a class="tile" href="#/offline" id="offTile"><span class="ico">📥</span><b>Offline status</b><span class="sub" data-dlstatus></span></a>' +

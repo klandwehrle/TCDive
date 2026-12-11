@@ -1,0 +1,208 @@
+/* Dive Team Inventory — scuba cylinders: hydrostatic tests and visual inspections */
+'use strict';
+
+const cylinders = () => (S.boot && S.boot.cylinders) || [];
+const CYL_SOON_DAYS = 60;
+
+/** A test is good through the end of the month it comes due (same rule as the server). */
+function cylDue(iso, months) {
+  if (!/^\d{4}-\d\d-\d\d$/.test(String(iso || ''))) return '';
+  const [y, m] = iso.split('-').map(Number);
+  const end = new Date(y, m - 1 + months + 1, 0);
+  return end.getFullYear() + '-' + String(end.getMonth() + 1).padStart(2, '0') + '-' + String(end.getDate()).padStart(2, '0');
+}
+function cylRecalc(c) {
+  const st = settings();
+  c.hydroDue = cylDue(c.lastHydro, (Number(c.hydroYears) || st.hydroYears || 5) * 12);
+  c.visualDue = cylDue(c.lastVisual, st.visualMonths || 12);
+  return c;
+}
+/** 'fail' | 'overdue' | 'soon' | 'ok' | 'none' for one test. */
+function dueState(due, result) {
+  if (result === 'Fail') return 'fail';
+  if (!due) return 'none';
+  const days = (new Date(due + 'T23:59:59') - new Date()) / 864e5;
+  return days < 0 ? 'overdue' : days <= CYL_SOON_DAYS ? 'soon' : 'ok';
+}
+function cylState(c) {
+  const h = dueState(c.hydroDue, c.hydroResult), v = dueState(c.visualDue, c.visualResult);
+  if (c.status === 'Condemned') return 'condemned';
+  if (h === 'fail' || v === 'fail' || c.status === 'Out of service') return 'fail';
+  if (h === 'overdue' || v === 'overdue' || h === 'none' || v === 'none') return 'overdue';
+  if (h === 'soon' || v === 'soon') return 'soon';
+  return 'ok';
+}
+function dueChip(due, result, label) {
+  const s = dueState(due, result);
+  if (s === 'fail') return '<span class="chip bad">' + label + ' failed</span>';
+  if (s === 'none') return '<span class="chip warn">' + label + ' — no date</span>';
+  if (s === 'overdue') return '<span class="chip bad">' + label + ' overdue</span>';
+  if (s === 'soon') return '<span class="chip warn">' + label + ' due ' + fmtDate(due) + '</span>';
+  return '<span class="chip good">' + label + ' OK</span>';
+}
+const cylStateChip = c => ({ fail: '<span class="chip bad">Out of service</span>', condemned: '<span class="chip bad">Condemned</span>', overdue: '<span class="chip bad">Overdue</span>',
+  soon: '<span class="chip warn">Due soon</span>', ok: '<span class="chip good">In service</span>' })[cylState(c)];
+const cylWhere = c => { const v = st().vehicles.find(x => x.VehicleID === c.vehicleId); return [v && v.Name, c.location].filter(Boolean).join(' · '); };
+
+/** Shows a logged test straight away, before it uploads. */
+function applyCylLocal(op) {
+  const c = cylinders().find(x => x.id === op.cylId); if (!c) return;
+  const last = op.test === 'Hydro' ? 'lastHydro' : 'lastVisual', res = op.test === 'Hydro' ? 'hydroResult' : 'visualResult';
+  if (!c[last] || c[last] <= op.date) {
+    c[last] = op.date; c[res] = op.result;
+    if (c.status !== 'Condemned') c.status = c.hydroResult === 'Fail' || c.visualResult === 'Fail' ? 'Out of service' : 'In service';
+    cylRecalc(c);
+  }
+}
+
+/* ---------- list ---------- */
+route(/^cyl$/, (q) => {
+  let filter = (q && q.f) || 'all', search = '';
+  const draw = () => {
+    const all = cylinders().map(cylRecalc);
+    const counts = { all: all.length, due: all.filter(c => ['soon', 'overdue'].includes(cylState(c))).length, fail: all.filter(c => ['fail', 'condemned'].includes(cylState(c))).length };
+    const t = search.toLowerCase();
+    const shown = all.filter(c => (filter === 'all' || (filter === 'due' ? ['soon', 'overdue'].includes(cylState(c)) : ['fail', 'condemned'].includes(cylState(c)))) &&
+      (!t || [c.serial, c.type, c.owner, cylWhere(c)].join(' ').toLowerCase().includes(t)));
+    setPage('Scuba cylinders',
+      (isAdmin() ? '<div class="btns" style="margin-bottom:10px"><button class="btn primary" id="cyAdd">+ Add cylinder</button><button class="btn" id="cyBulk">Add several</button><button class="btn" id="cyPrint">Print list</button></div>' : '') +
+      '<div class="tabs"><button data-f="all" class="' + (filter === 'all' ? 'on' : '') + '">All (' + counts.all + ')</button><button data-f="due" class="' + (filter === 'due' ? 'on' : '') + '">Due / overdue (' + counts.due + ')</button><button data-f="fail" class="' + (filter === 'fail' ? 'on' : '') + '">Failed (' + counts.fail + ')</button></div>' +
+      '<input type="search" id="cySearch" placeholder="Search serial, type, owner, location" value="' + esc(search) + '" style="margin-bottom:10px">' +
+      '<div class="list">' + shown.map(c => '<a class="li" href="#/cyl/' + encodeURIComponent(c.id) + '"><span style="font-size:22px">🫧</span><div class="grow"><div class="t">SN ' + esc(c.serial) + '</div>' +
+        '<div class="s">' + [c.type, c.owner, cylWhere(c)].filter(Boolean).map(esc).join(' · ') + '</div>' +
+        '<div class="s" style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">' + dueChip(c.hydroDue, c.hydroResult, 'Hydro') + dueChip(c.visualDue, c.visualResult, 'Visual') + '</div></div><span class="chev">›</span></a>').join('') +
+      (shown.length ? '' : '<div class="empty">' + (all.length ? 'No cylinders match.' : 'No cylinders yet.' + (isAdmin() ? ' Tap + Add cylinder or Add several.' : ' An admin adds them.')) + '</div>') + '</div>' +
+      '<p class="small muted">Hydro test every ' + plural(settings().hydroYears || 5, 'year') + ', visual inspection every ' + plural(settings().visualMonths || 12, 'month') +
+      ' (good through the end of the due month). “Due” means within ' + CYL_SOON_DAYS + ' days.</p>', { back: '#/', refreshable: true, keepScroll: true });
+    onClick('[data-f]', (e, b) => { filter = b.dataset.f; draw(); });
+    const se = $('#cySearch'); se.oninput = e => { search = e.target.value; const pos = e.target.selectionStart; draw(); const n = $('#cySearch'); n.focus(); n.setSelectionRange(pos, pos); };
+    if (isAdmin()) {
+      $('#cyAdd').onclick = () => cylEdit(null);
+      $('#cyBulk').onclick = cylBulkAdd;
+      $('#cyPrint').onclick = () => cylPrint(shown);
+    }
+  };
+  draw();
+});
+
+function cylPrint(list) {
+  const rows = list.map(c => '<tr><td>' + esc(c.serial) + '</td><td>' + esc(c.type) + '</td><td>' + esc(c.owner) + '</td><td>' + esc(cylWhere(c)) + '</td><td>' + esc(fmtDate(c.lastHydro)) + ' ' + esc(c.hydroResult || '') +
+    '</td><td>' + esc(fmtDate(c.hydroDue)) + '</td><td>' + esc(fmtDate(c.lastVisual)) + ' ' + esc(c.visualResult || '') + '</td><td>' + esc(fmtDate(c.visualDue)) + '</td><td>' + esc(c.status || '') + '</td></tr>').join('');
+  const th = 'style="text-align:left;border-bottom:2px solid #000;padding:4px;font-size:11px"';
+  $('#printRoot').innerHTML = '<div style="font-family:Arial,sans-serif;color:#000"><h2 style="margin:0 0 4px">' + esc(settings().appName) + ' — Scuba cylinders</h2><div style="font-size:11px;margin-bottom:8px">Printed ' + esc(fmtDT(new Date().toISOString())) + ' · ' + plural(list.length, 'cylinder') + '</div>' +
+    '<table style="width:100%;border-collapse:collapse;font-size:11px"><tr><th ' + th + '>Serial</th><th ' + th + '>Type</th><th ' + th + '>Owner</th><th ' + th + '>Location</th><th ' + th + '>Last hydro</th><th ' + th + '>Hydro due</th><th ' + th + '>Last visual</th><th ' + th + '>Visual due</th><th ' + th + '>Status</th></tr>' +
+    rows.replace(/<td>/g, '<td style="padding:4px;border-bottom:1px solid #ccc">') + '</table></div>';
+  document.body.classList.add('printing');
+  const done = () => { document.body.classList.remove('printing'); $('#printRoot').innerHTML = ''; window.removeEventListener('afterprint', done); };
+  window.addEventListener('afterprint', done); setTimeout(() => window.print(), 200);
+}
+
+/* ---------- one cylinder ---------- */
+route(/^cyl\/([^/]+)$/, (id) => {
+  const c = cylinders().find(x => x.id === id);
+  if (!c) { setPage('Cylinder', '<div class="empty card">This cylinder isn’t on the list. Sync and try again.</div>', { back: '#/cyl' }); return; }
+  cylRecalc(c);
+  const box = (label, test, last, result, due, help) => '<div class="card"><div class="row"><div class="grow"><b>' + label + '</b><div class="small muted">' + help + '</div></div>' + dueChip(due, result, label.split(' ')[0]) + '</div>' +
+    '<dl class="kv" style="margin:10px 0"><dt>Last</dt><dd>' + (last ? fmtDate(last) + ' · ' + (result === 'Fail' ? '<span style="color:var(--bad)">Failed</span>' : result === 'Pass' ? 'Passed' : 'date entered when added') : 'No date recorded') + '</dd>' +
+    '<dt>Next due</dt><dd>' + (due ? fmtDate(due) : '—') + '</dd></dl><button class="btn primary block" data-log="' + test + '">Log ' + label.toLowerCase() + '</button></div>';
+  setPage('SN ' + c.serial, '<div class="card"><div class="row"><div class="grow"><div style="font-size:20px;font-weight:700">SN ' + esc(c.serial) + '</div><div class="small muted">' + [c.type, c.owner, cylWhere(c)].filter(Boolean).map(esc).join(' · ') + '</div></div>' + cylStateChip(c) + '</div>' +
+    (c.notes ? '<div class="small" style="margin-top:6px">' + esc(c.notes) + '</div>' : '') + '</div>' +
+    box('Hydro test', 'Hydro', c.lastHydro, c.hydroResult, c.hydroDue, 'Hydrostatic test, every ' + plural(Number(c.hydroYears) || settings().hydroYears || 5, 'year')) +
+    box('Visual inspection', 'Visual', c.lastVisual, c.visualResult, c.visualDue, 'Visual inspection (VIP), every ' + plural(settings().visualMonths || 12, 'month')) +
+    '<div class="section-title">History</div><div class="list" id="cyHist"><div class="empty">' + (navigator.onLine ? 'Loading…' : 'Available when online.') + '</div></div>' +
+    (isAdmin() ? '<div class="btns"><button class="btn" id="cyEdit">Edit cylinder</button><button class="btn danger" id="cyRm">Remove</button></div>' : ''),
+  { back: '#/cyl', refreshable: true });
+  onClick('[data-log]', (e, b) => cylLog(c, b.dataset.log));
+  if (isAdmin()) {
+    $('#cyEdit').onclick = () => cylEdit(c);
+    $('#cyRm').onclick = async () => {
+      if (!needOnline() || !(await confirmBox('Remove cylinder <b>SN ' + esc(c.serial) + '</b> from the list? Its test history stays in the sheet.', 'Remove', true))) return;
+      try { await adminCall('cylRemove', { id: c.id }, 'Removed.'); location.hash = '#/cyl'; } catch (err) { /* shown */ }
+    };
+  }
+  if (navigator.onLine !== false && apiConfigured()) {
+    api('cylHistory', { id }).then(r => {
+      const h = $('#cyHist'); if (!h) return;
+      h.innerHTML = r.rows.length ? r.rows.map(l => '<div class="li static"><div class="grow"><div class="t">' + (l.Kind === 'Hydro' ? 'Hydro test' : 'Visual inspection') + ' · ' + fmtDate(l.TestDate) + '</div><div class="s">' +
+        [l.Inspector && 'By ' + l.Inspector, l.Notes, 'logged by ' + l.LoggedBy].filter(Boolean).map(esc).join(' · ') + '</div></div>' + (l.Result === 'Fail' ? '<span class="chip bad">Fail</span>' : '<span class="chip good">Pass</span>') + '</div>').join('')
+        : '<div class="empty">No tests logged in the app yet.</div>';
+    }).catch(() => { const h = $('#cyHist'); if (h) h.innerHTML = '<div class="empty">Couldn’t load history.</div>'; });
+  }
+});
+
+async function cylLog(c, test) {
+  const hydro = test === 'Hydro';
+  let result = '';
+  const v = await formModal({ title: (hydro ? 'Hydro test' : 'Visual inspection') + ' — SN ' + c.serial, submit: 'Save',
+    values: { date: todayISO(), inspector: hydro ? '' : me().name },
+    fields: [{ type: 'html', html: '<div class="f"><span style="display:block;font-size:13.5px;font-weight:600;color:var(--muted);margin-bottom:5px">Result *</span><div class="seg" id="cyRes"><button type="button" data-v="Pass" class="good">✓ Pass</button><button type="button" data-v="Fail" class="bad">✕ Fail</button></div></div>' },
+      { name: 'date', label: (hydro ? 'Test date' : 'Inspection date') + (hydro ? ' (month/year stamped on the tank)' : ''), type: 'date', required: true },
+      { name: 'inspector', label: hydro ? 'Test facility / technician' : 'Inspected by', placeholder: hydro ? 'e.g. Olympia Dive Shop' : '' },
+      { name: 'notes', label: 'Notes', type: 'textarea', rows: 2, placeholder: hydro ? 'e.g. new stamp 12 A 26' : 'e.g. VIP sticker applied, minor pitting at neck' }],
+    onOpen: form => {
+      $$('#cyRes button', form).forEach(b => b.onclick = () => { result = b.dataset.v; $$('#cyRes button', form).forEach(x => x.classList.toggle('on', x === b)); });
+      form.querySelector('[name=date]').max = todayISO();
+      const orig = form.onsubmit;
+      form.onsubmit = e => { if (!result) { e.preventDefault(); toast('Choose Pass or Fail.', 'bad'); return; } orig(e); };
+    } });
+  if (!v) return;
+  if (result === 'Fail' && !v.notes && !(await confirmBox('Save a <b>failed</b> ' + (hydro ? 'hydro test' : 'visual inspection') + ' without a note about why?', 'Save anyway', true))) return;
+  enqueue({ kind: 'cylLog', cylId: c.id, test, result, date: v.date, inspector: v.inspector, notes: v.notes });
+  toast(result === 'Fail' ? 'Saved — cylinder marked Out of service and Leads alerted.' : 'Saved.');
+  render();
+}
+
+async function cylEdit(c) {
+  if (!needOnline()) return;
+  const types = settings().tankTypes || [];
+  const owners = settings().owners || [];
+  const r = await formModal({ title: c ? 'Edit SN ' + c.serial : 'Add cylinder', submit: c ? 'Save' : 'Add',
+    values: c ? Object.assign({}, c) : { status: 'In service' },
+    fields: [{ name: 'serial', label: 'Serial number', required: true, autocomplete: 'off' },
+      { name: 'type', label: 'Type of tank', type: 'select', options: [['', '— choose —']].concat(types.map(t => [t, t])) },
+      { name: 'owner', label: 'Owner', type: 'select', options: [['', '— choose —']].concat(owners.map(o => [o, o])) },
+      { name: 'vehicleId', label: 'Vehicle', type: 'select', options: [['', '— not on a vehicle —']].concat(st().vehicles.map(v => [v.VehicleID, v.Name])) },
+      { name: 'location', label: 'Location / notes on where it’s kept', placeholder: 'e.g. Station 31 fill room' },
+      { name: 'lastHydro', label: 'Last hydro test date', type: 'date', help: 'Use the month/year stamped on the tank (any day of that month).' },
+      { name: 'lastVisual', label: 'Last visual inspection date', type: 'date' },
+      { name: 'hydroYears', label: 'Hydro interval in years (leave blank for the team default of ' + (settings().hydroYears || 5) + ')', type: 'number', min: 1, inputmode: 'numeric' },
+      { name: 'status', label: 'Status', type: 'select', options: ['In service', 'Out of service', 'Condemned'] },
+      { name: 'notes', label: 'Notes', type: 'textarea', rows: 2 }] });
+  if (!r) return;
+  try {
+    const x = await adminCall('cylSave', { cyl: Object.assign({ id: c ? c.id : '' }, r) }, c ? 'Saved.' : 'Cylinder added.');
+    location.hash = '#/cyl/' + encodeURIComponent(x.cyl.id); render();
+  } catch (err) { /* shown */ }
+}
+
+/** Dates in a pasted list: 2024-03-15, 3/15/2024, 3/2024 or 03/24 (month/year as stamped on the tank). */
+function parseCylDate(s) {
+  s = String(s || '').trim(); if (!s) return '';
+  let m;
+  if ((m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/))) return m[1] + '-' + m[2].padStart(2, '0') + '-' + m[3].padStart(2, '0');
+  if ((m = s.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})$/))) { const y = m[3].length === 2 ? '20' + m[3] : m[3]; return y + '-' + m[1].padStart(2, '0') + '-' + m[2].padStart(2, '0'); }
+  if ((m = s.match(/^(\d{1,2})[\/\-.](\d{2}|\d{4})$/))) { const y = m[2].length === 2 ? '20' + m[2] : m[2]; return y + '-' + m[1].padStart(2, '0') + '-01'; }
+  return null;
+}
+
+async function cylBulkAdd() {
+  if (!needOnline()) return;
+  const r = await formModal({ title: 'Add several cylinders', submit: 'Add all', fields: [{ name: 'lines', label: 'One per line: Serial, Type, Last hydro, Last visual, Owner', type: 'textarea', rows: 9,
+    help: 'Only the serial is required. Dates can be 3/2024 (as stamped), 03/24, 3/15/2024 or 2024-03-15. Paste straight from a spreadsheet (tabs work too). e.g.<br>AL80-11234, Aluminum 80, 3/2022, 1/15/2026, LFD' }] });
+  if (!r) return;
+  const rows = [], bad = [];
+  r.lines.split(/\r?\n/).map(l => l.trim()).filter(Boolean).forEach(l => {
+    const p = l.split(/\s*[,\t;]\s*/);
+    const h = parseCylDate(p[2]), v = parseCylDate(p[3]);
+    if (!p[0] || h === null || v === null) { bad.push(l); return; }
+    rows.push({ serial: p[0], type: p[1] || '', lastHydro: h, lastVisual: v, owner: p[4] || '' });
+  });
+  if (!rows.length) { toast('Nothing to add — check the format.', 'bad'); return; }
+  try {
+    const x = await adminCall('cylBulk', { rows });
+    const skipped = x.skipped.concat(bad.map(l => l + ' — couldn’t read the dates'));
+    if (skipped.length) await formModal({ title: 'Added ' + x.added + ' of ' + (rows.length + bad.length), submit: '', intro: 'Not added:<br>' + skipped.map(esc).join('<br>') });
+    else toast('Added ' + plural(x.added, 'cylinder') + '.');
+    render();
+  } catch (err) { /* shown */ }
+}
