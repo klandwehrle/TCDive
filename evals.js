@@ -106,7 +106,8 @@ function printSheets(htmls) {
 
 
 /* ---------- list ---------- */
-const isEvaluator = () => evaluators().some(x => x.email === me().email);
+const canEvalForm = f => canLead(f.category);
+const isEvaluator = () => evalForms().some(canEvalForm);
 
 route(/^evals$/, (q) => {
   const y = thisYear();
@@ -168,7 +169,7 @@ route(/^evals\/new$/, (q) => {
     $('#evMemSearch').oninput = e => draw(e.target.value);
     return;
   }
-  setPage(member.name, '<p class="small muted" style="margin-top:0">Pick the evaluation for <b>' + esc(member.name) + '</b> (' + y + ').</p><div class="list">' + evalForms().map(f => {
+  setPage(member.name, '<p class="small muted" style="margin-top:0">Pick the evaluation for <b>' + esc(member.name) + '</b> (' + y + ').</p><div class="list">' + evalForms().filter(canEvalForm).map(f => {
     const e = givenEval(member.email, f.id, y);
     return '<a class="li" href="#/evals/do/' + encodeURIComponent(f.id) + '?member=' + encodeURIComponent(member.email) + '"><div class="grow"><div class="t">' + esc(f.title) + '</div><div class="s">' + plural(f.skills.length, 'skill') +
       (e && e.status === 'Approved' ? ' · agreed ' + ddmmyy(e.decidedAt) + ' (tap to evaluate again)' : '') + '</div></div>' + evalChip(e, true) + '<span class="chev">›</span></a>';
@@ -178,7 +179,7 @@ route(/^evals\/new$/, (q) => {
 route(/^evals\/do\/([^/]+)$/, (formId, q) => {
   const f = evalForms().find(x => x.id === formId);
   const member = q && q.member ? evalMembers().find(m => m.email === q.member) : null;
-  if (!f || !isEvaluator() || !member) { location.replace(isEvaluator() ? '#/evals/new' : '#/evals'); return; }
+  if (!f || !canEvalForm(f) || !member) { location.replace(isEvaluator() ? '#/evals/new' : '#/evals'); return; }
   const y = thisYear();
   const prev = givenEval(member.email, formId, y);
   const existing = prev && prev.status !== 'Approved' ? prev : null;
@@ -318,14 +319,15 @@ route(/^admin\/evalforms$/, () => {
   if (!adminGuard()) return;
   const forms = evalForms();
   setPage('Evaluation forms', '<p class="small muted" style="margin-top:0">These are the check sheets evaluators fill in. Edits apply to new evaluations; sheets already submitted keep the wording they were done with.</p>' +
-    '<div class="list">' + forms.map(f => '<button class="li" data-ef="' + esc(f.id) + '"><div class="grow"><div class="t">' + esc(f.title) + '</div><div class="s">' + plural(f.skills.length, 'skill') + (f.version ? ' · version ' + esc(f.version) : '') + '</div></div><span class="chev">›</span></button>').join('') + '</div>' +
+    '<div class="list">' + forms.map(f => '<button class="li" data-ef="' + esc(f.id) + '"><div class="grow"><div class="t">' + esc(f.title) + '</div><div class="s">' + plural(f.skills.length, 'skill') + (f.version ? ' · version ' + esc(f.version) : '') + (f.category ? ' · ' + esc(f.category) : '') + '</div></div><span class="chev">›</span></button>').join('') + '</div>' +
     '<button class="btn block" id="efAdd">+ Add a form</button>', { back: '#/evals' });
   const edit = async f => {
-    f = f || { title: '', heading: 'Standard Evaluation Rope Technician: ', standard: '', task: '', outcome: '', conditions: '', testName: '', skills: [], version: (forms[0] || {}).version || '' };
+    f = f || { category: (leadCats().find(c => c.kind === 'Evaluations') || {}).name || '', title: '', heading: 'Standard Evaluation Rope Technician: ', standard: '', task: '', outcome: '', conditions: '', testName: '', skills: [], version: (forms[0] || {}).version || '' };
     const r = await formModal({ title: f.id ? f.title : 'New evaluation form', values: Object.assign({}, f, { skills: f.skills.join('\n') }),
       fields: [{ name: 'title', label: 'Name in the app', required: true }, { name: 'heading', label: 'Heading on the sheet' }, { name: 'standard', label: 'Standard' }, { name: 'task', label: 'Task', type: 'textarea', rows: 2 },
         { name: 'outcome', label: 'Performance outcome', type: 'textarea', rows: 2 }, { name: 'conditions', label: 'Conditions', type: 'textarea', rows: 2 }, { name: 'testName', label: 'Skills table title', placeholder: 'e.g. KNOTS' },
-        { name: 'skills', label: 'Skills — one per line', type: 'textarea', rows: 8, required: true }, { name: 'version', label: 'Form version', placeholder: 'e.g. 25.1' }],
+        { name: 'skills', label: 'Skills — one per line', type: 'textarea', rows: 8, required: true }, { name: 'version', label: 'Form version', placeholder: 'e.g. 25.1' },
+        { name: 'category', label: 'Who can give it (evaluator category)', type: 'select', options: leadCats().filter(c => c.kind === 'Evaluations').map(c => c.name), help: 'Manage evaluators in Admin → Evaluators.' }],
       actions: f.id ? [{ label: 'Remove form', value: 'remove', danger: true }] : [] });
     if (!r || !needOnline()) return;
     try {

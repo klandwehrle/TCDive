@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.11';
+const APP_BUILD = '1.12';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -1247,3 +1247,17 @@ document.addEventListener('DOMContentLoaded', () => {
   updatePill();
   render().then(() => { if (S.token) syncNow(); });
 });
+
+
+/* ---------- evaluator / lead categories ---------- */
+const leadCats = () => (S.boot && S.boot.leadCats) || [];
+const cylLeadCat = () => leadCats().find(c => c.kind === 'Cylinders');
+/** Mirrors the server: listed evaluators only; if nobody is listed, anyone for cylinders and any admin otherwise. */
+function canLead(catName) {
+  if (!catName) return isAdmin();
+  const lc = String(catName).toLowerCase();
+  const list = ((S.boot && S.boot.evaluators) || []).filter(e => (e.cats || []).some(c => c.toLowerCase() === lc));
+  if (!list.length) { const cat = leadCats().find(c => c.name.toLowerCase() === lc); return cat && cat.kind === 'Cylinders' ? true : isAdmin(); }
+  return list.some(e => e.email === me().email);
+}
+const canLogCyl = () => { const c = cylLeadCat(); return c ? canLead(c.name) : true; };

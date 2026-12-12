@@ -175,7 +175,8 @@ route(/^admin$/, () => {
     '<a class="li" href="#/admin/catalog"><div class="grow"><div class="t">Brands &amp; items</div><div class="s">Fix typos, merge or remove brands and models</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/reports/completion"><div class="grow"><div class="t">Inventory completion &amp; assignments</div><div class="s">Who’s done, who isn’t; which categories each member has</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/cyl"><div class="grow"><div class="t">Scuba cylinders</div><div class="s">Add cylinders, hydro &amp; visual dates, print list</div></div><span class="chev">›</span></a>' +
-    '<a class="li" href="#/admin/evalforms"><div class="grow"><div class="t">Evaluation forms</div><div class="s">Skills check sheets members fill in</div></div><span class="chev">›</span></a>' +
+    '<a class="li" href="#/admin/evaluators"><div class="grow"><div class="t">Evaluators</div><div class="s">Who can log tank tests and give each kind of evaluation</div></div><span class="chev">›</span></a>' +
+    '<a class="li" href="#/admin/evalforms"><div class="grow"><div class="t">Evaluation forms</div><div class="s">Skills check sheets evaluators fill in</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/evals/year/' + new Date().getFullYear() + '"><div class="grow"><div class="t">Skills evaluations by year</div><div class="s">Who’s done, waiting approvals, print / PDF folder</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/admin/users"><div class="grow"><div class="t">Members</div><div class="s">Add members, open their gear, disable accounts, temporary passwords</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/admin/labels"><div class="grow"><div class="t">Print barcode labels</div><div class="s">QR labels for bags and ropes</div></div><span class="chev">›</span></a>' +
@@ -803,3 +804,85 @@ async function emailModal(ms, since) {
     toast('Sent ' + plural(x.files, 'PDF') + ' (' + plural(x.sent, 'member') + ') to ' + x.to + '.');
   } catch (e) { toast(e.message, 'bad'); }
 }
+
+/* ---------- Evaluators: categories → people ---------- */
+function applyLeadData(d) {
+  S.boot.leadCats = d.leadCats; S.boot.evaluators = d.evaluators; if (d.evalForms) S.boot.evalForms = d.evalForms;
+  saveBoot();
+}
+const catEvaluators = name => ((S.boot && S.boot.evaluators) || []).filter(e => (e.cats || []).some(c => c.toLowerCase() === name.toLowerCase()));
+const catKindLabel = k => k === 'Cylinders' ? 'Logs hydro tests and visual inspections' : k === 'Evaluations' ? 'Gives skills evaluations' : 'Lead position';
+
+route(/^admin\/evaluators$/, () => {
+  if (!adminGuard()) return;
+  const cats = leadCats();
+  setPage('Evaluators', '<p class="small muted" style="margin-top:0">Pick a category to see who can do it, and add, change or remove people. Everyone shows up in the sheet’s Admins tab with a <b>LeadOf</b> column; people who aren’t admins are listed with Role <b>Evaluator</b> (no admin access).</p>' +
+    '<div class="list">' + cats.map(c => {
+      const n = catEvaluators(c.name).length;
+      return '<a class="li" href="#/admin/evaluators/' + encodeURIComponent(c.id) + '"><div class="grow"><div class="t">' + esc(c.name) + '</div><div class="s">' + catKindLabel(c.kind) + '</div></div>' +
+        '<span class="chip' + (n ? '' : ' warn') + '">' + (n ? plural(n, 'evaluator') : 'Nobody yet') + '</span><span class="chev">›</span></a>';
+    }).join('') + '</div><button class="btn block" id="lcAdd">+ Add a category</button>', { back: '#/admin' });
+  $('#lcAdd').onclick = async () => {
+    const r = await formModal({ title: 'New category', values: { kind: 'Evaluations' }, fields: [{ name: 'name', label: 'Name', required: true, placeholder: 'e.g. Swift water evaluations' },
+      { name: 'kind', label: 'Used for', type: 'select', options: [['Evaluations', 'Skills evaluations (pick it on an evaluation form)'], ['Other', 'Lead position only (shown in the Admins tab)']] }] });
+    if (!r || !needOnline()) return;
+    try { applyLeadData(await api('leadCatSave', { name: r.name, kind: r.kind })); toast('Added.'); render(); } catch (err) { toast(err.message, 'bad'); }
+  };
+});
+
+route(/^admin\/evaluators\/([^/]+)$/, (id) => {
+  if (!adminGuard()) return;
+  const c = leadCats().find(x => x.id === id);
+  if (!c) { location.replace('#/admin/evaluators'); return; }
+  const list = catEvaluators(c.name);
+  const forms = c.kind === 'Evaluations' ? evalForms().filter(f => (f.category || '').toLowerCase() === c.name.toLowerCase()) : [];
+  const none = c.kind === 'Cylinders' ? 'Nobody is listed, so right now <b>any member</b> can log tank tests. Add someone to limit it to the people listed.'
+    : c.kind === 'Evaluations' ? 'Nobody is listed, so right now <b>any admin</b> can give these evaluations. Add someone to limit it to the people listed.' : 'Nobody is listed yet.';
+  setPage(c.name, '<div class="card small"><b>' + catKindLabel(c.kind) + '</b>' + (forms.length ? '<div class="muted">Forms: ' + forms.map(f => esc(f.title)).join(', ') + '</div>' : '') +
+    (c.kind === 'Cylinders' ? '<div class="muted">Only the people listed can log hydro and visual results. Everyone can still view the cylinders.</div>' : '') + '</div>' +
+    '<div class="section-title"><span>Evaluators</span><span class="chip">' + list.length + '</span></div>' +
+    (list.length ? '<div class="list">' + list.map(e => {
+      const others = e.cats.filter(x => x.toLowerCase() !== c.name.toLowerCase());
+      return '<div class="li"><div class="grow"><div class="t">' + esc(e.name) + '</div><div class="s">' + (e.isAdmin ? 'Admin' : 'Evaluator') + (e.signedUp ? '' : ' · not signed up yet') + (others.length ? ' · also ' + others.map(esc).join(', ') : '') + '</div></div>' +
+        '<button class="btn small" data-edit="' + esc(e.email) + '">Edit</button><button class="btn small danger" data-rm="' + esc(e.email) + '">Remove</button></div>';
+    }).join('') + '</div>' : '<div class="lastfound">' + none + '</div>') +
+    '<button class="btn primary block" id="evAdd">+ Add evaluator</button>' +
+    '<div class="btns" style="margin-top:14px"><button class="btn" id="lcRename">Rename category</button>' + (c.kind === 'Cylinders' ? '' : '<button class="btn danger" id="lcRemove">Remove category</button>') + '</div>',
+  { back: '#/admin/evaluators' });
+  const save = async (email, cats, msg) => {
+    if (!needOnline()) return;
+    try { applyLeadData(await api('leadSet', { email, cats })); toast(msg); render(); } catch (err) { toast(err.message, 'bad'); }
+  };
+  $('#evAdd').onclick = async () => {
+    const have = new Set(list.map(e => e.email));
+    const opts = ((S.boot && S.boot.members) || []).filter(m => !have.has(m.email)).sort((a, b) => a.name.localeCompare(b.name));
+    if (!opts.length) { toast('Everyone on the member list is already listed.', 'bad'); return; }
+    const r = await formModal({ title: 'Add evaluator — ' + c.name, submit: 'Add', fields: [{ name: 'email', label: 'Member', type: 'select', options: [['', '— choose —']].concat(opts.map(m => [m.email, m.name])),
+      help: 'Members who aren’t admins get Role “Evaluator” in the Admins tab: they can evaluate but get no admin access.' }] });
+    if (!r || !r.email) return;
+    const cur = ((S.boot.evaluators || []).find(e => e.email === r.email) || { cats: [] }).cats;
+    save(r.email, cur.concat([c.name]), (opts.find(m => m.email === r.email) || {}).name + ' added.');
+  };
+  onClick('[data-rm]', async (e, b) => {
+    const ev = list.find(x => x.email === b.dataset.rm);
+    if (!(await confirmBox('Remove <b>' + esc(ev.name) + '</b> as a ' + esc(c.name) + ' evaluator?', 'Remove', true))) return;
+    save(ev.email, ev.cats.filter(x => x.toLowerCase() !== c.name.toLowerCase()), 'Removed.');
+  });
+  onClick('[data-edit]', async (e, b) => {
+    const ev = list.find(x => x.email === b.dataset.edit);
+    const has = n => ev.cats.some(x => x.toLowerCase() === n.toLowerCase());
+    const r = await formModal({ title: ev.name, intro: 'Categories ' + esc(ev.name.split(' ')[0]) + ' is an evaluator / lead for:',
+      values: Object.fromEntries(leadCats().map((x, i) => ['c' + i, has(x.name)])), fields: leadCats().map((x, i) => ({ name: 'c' + i, label: x.name, type: 'checkbox' })) });
+    if (!r) return;
+    save(ev.email, leadCats().filter((x, i) => r['c' + i]).map(x => x.name), 'Saved.');
+  });
+  $('#lcRename').onclick = async () => {
+    const r = await formModal({ title: 'Rename category', values: { name: c.name }, fields: [{ name: 'name', label: 'Name', required: true }], intro: 'Updates the Admins tab and evaluation forms too.' });
+    if (!r || r.name === c.name || !needOnline()) return;
+    try { applyLeadData(await api('leadCatSave', { id: c.id, name: r.name })); toast('Renamed.'); render(); } catch (err) { toast(err.message, 'bad'); }
+  };
+  if ($('#lcRemove')) $('#lcRemove').onclick = async () => {
+    if (!(await confirmBox('Remove the <b>' + esc(c.name) + '</b> category? People keep their other categories.', 'Remove', true)) || !needOnline()) return;
+    try { applyLeadData(await api('leadCatRemove', { id: c.id })); toast('Removed.'); location.hash = '#/admin/evaluators'; } catch (err) { toast(err.message, 'bad'); }
+  };
+});
