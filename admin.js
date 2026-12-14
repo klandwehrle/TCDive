@@ -175,6 +175,7 @@ route(/^admin$/, () => {
     '<a class="li" href="#/admin/catalog"><div class="grow"><div class="t">Brands &amp; items</div><div class="s">Fix typos, merge or remove brands and models</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/reports/completion"><div class="grow"><div class="t">Inventory completion &amp; assignments</div><div class="s">Who’s done, who isn’t; which categories each member has</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/cyl"><div class="grow"><div class="t">Scuba cylinders</div><div class="s">Add cylinders, hydro &amp; visual dates, print list</div></div><span class="chev">›</span></a>' +
+    '<a class="li" href="#/team"><div class="grow"><div class="t">Team gear</div><div class="s">Spare gear by agency (TCSO / LFD) — issue, returns, history</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/admin/evaluators"><div class="grow"><div class="t">Evaluators</div><div class="s">Who can log tank tests and give each kind of evaluation</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/admin/evalforms"><div class="grow"><div class="t">Evaluation forms</div><div class="s">Skills check sheets evaluators fill in</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/evals/year/' + new Date().getFullYear() + '"><div class="grow"><div class="t">Skills evaluations by year</div><div class="s">Who’s done, waiting approvals, print / PDF folder</div></div><span class="chev">›</span></a>' +
@@ -950,4 +951,115 @@ route(/^admin\/gearmatch$/, async () => {
     };
   };
   if (await run(false)) draw();
+});
+
+/* ---------- Team gear: spare personal gear by owning agency ---------- */
+async function loadTeam(force) {
+  if (S.team && !force) return S.team;
+  if (navigator.onLine === false) { const c = store.get('team'); if (c) return (S.team = c); throw new Error('Team gear needs a connection the first time.'); }
+  S.team = await api('teamList', {});
+  store.set('team', S.team);
+  return S.team;
+}
+const teamDesc = t => [t.brand, t.model, t.size && 'size ' + t.size, t.serial && 'SN ' + t.serial].filter(Boolean).join(' · ');
+function groupBySpec(list, specOf) {
+  const out = []; const by = {};
+  list.forEach(x => { const k = specOf(x) || 'Other'; if (!by[k]) { by[k] = []; out.push([k, by[k]]); } by[k].push(x); });
+  return out;
+}
+async function teamItemForm(t, owner) {
+  const d = await loadTeam();
+  const typeOpts = [['', '— choose —']].concat(d.types.map(x => [x.typeId, x.specialty + ' – ' + x.name]));
+  const v = await formModal({ title: t ? 'Edit ' + t.name : 'Add to Team gear', submit: 'Save',
+    values: t ? { typeId: t.typeId, owner: t.owner, brand: t.brand, model: t.model, size: t.size, serial: t.serial, received: t.received, location: t.location, notes: t.notes } : { owner, received: todayISO() },
+    fields: [{ name: 'typeId', label: 'Item', type: 'select', options: typeOpts, required: true }, { name: 'owner', label: 'Owned by', type: 'select', options: d.owners.map(o => [o, o]) },
+      { name: 'brand', label: 'Brand' }, { name: 'model', label: 'Model' }, { name: 'size', label: 'Size' }, { name: 'serial', label: 'Serial number' },
+      { name: 'received', label: 'Received', type: 'date' }, { name: 'location', label: 'Where it’s kept', placeholder: 'e.g. Station 1 gear room, bin 3' }, { name: 'notes', label: 'Notes', type: 'textarea', rows: 2 }] });
+  if (!v || !needOnline()) return null;
+  try { S.team = await api('teamSave', { item: Object.assign({ id: t ? t.id : '' }, v) }); store.set('team', S.team); toast('Saved.'); return S.team; }
+  catch (e) { toast(e.message, 'bad'); return null; }
+}
+
+route(/^team$/, async () => {
+  if (!adminGuard()) return;
+  setPage('Team gear', '<div class="loading">Loading…</div>', { back: '#/' });
+  let d; try { d = await loadTeam(true); } catch (e) { setPage('Team gear', '<div class="err-msg">' + esc(e.message) + '</div>', { back: '#/' }); return; }
+  setPage('Team gear', '<p class="small muted" style="margin-top:0">Spare personal gear that isn’t issued to anyone, by the agency that owns it. Issue it to members from here, and returned gear comes back here.</p>' +
+    '<div class="list">' + d.owners.map(o => {
+      const stock = d.items.filter(t => t.owner === o && t.status === 'In stock').length;
+      const out = d.issued.filter(g => g.owner === o).length;
+      return '<a class="li" href="#/team/o/' + encodeURIComponent(o) + '"><div class="grow"><div class="t">' + esc(o) + '</div><div class="s">' + stock + ' in stock · ' + out + ' issued to members</div></div><span class="chev">›</span></a>';
+    }).join('') + '</div><p class="small muted">Agencies come from the Owner list in Admin → Settings.</p>', { back: '#/', refreshable: true });
+});
+
+route(/^team\/o\/([^/]+)$/, async (owner, q) => {
+  if (!adminGuard()) return;
+  let d; try { d = await loadTeam(navigator.onLine !== false); } catch (e) { setPage('Team gear', '<div class="err-msg">' + esc(e.message) + '</div>', { back: '#/team' }); return; }
+  const tab = (q && q.tab) || 'stock';
+  const mine = d.items.filter(t => t.owner === owner);
+  const stock = mine.filter(t => t.status === 'In stock'), retired = mine.filter(t => t.status === 'Retired');
+  const issued = d.issued.filter(g => g.owner === owner).sort((a, b) => String(a.member).localeCompare(String(b.member)));
+  const tabs = [['stock', 'In stock', stock.length], ['issued', 'Issued', issued.length], ['retired', 'Retired', retired.length], ['history', 'History', '']];
+  const stockRow = t => '<a class="li" href="#/team/item/' + encodeURIComponent(t.id) + '"><div class="grow"><div class="t">' + esc(t.name) + '</div><div class="s">' + esc(teamDesc(t) || 'No details') + (t.location ? ' · ' + esc(t.location) : '') + '</div></div><span class="chev">›</span></a>';
+  const grouped = (list, row, spec) => list.length ? groupBySpec(list, spec).map(([k, xs]) => '<div class="section-title"><span>' + esc(k) + '</span><span class="chip">' + xs.length + '</span></div><div class="list">' + xs.map(row).join('') + '</div>').join('') : '<div class="empty card">Nothing here.</div>';
+  let body;
+  if (tab === 'stock') body = '<button class="btn primary block" id="tgAdd">+ Add to ' + esc(owner) + ' stock</button>' + grouped(stock, stockRow, t => t.specialty);
+  else if (tab === 'retired') body = grouped(retired, stockRow, t => t.specialty);
+  else if (tab === 'issued') body = '<p class="small muted" style="margin-top:0">Members’ gear with Owner ' + esc(owner) + '. Tap one to open it.</p>' +
+    grouped(issued, g => '<a class="li" href="#/item/' + encodeURIComponent(g.gearId) + '?m=' + encodeURIComponent(g.memberEmail) + '"><div class="grow"><div class="t">' + esc(g.member) + ' — ' + esc(g.name) + '</div><div class="s">' + esc(teamDesc(g)) + (g.issueDate ? ' · issued ' + fmtDate(g.issueDate) : '') + '</div></div>' + (g.old ? '<span class="chip warn">Old</span>' : '') + '<span class="chev">›</span></a>', g => g.specialty);
+  else {
+    const h = d.history.filter(x => x.owner === owner).slice(0, 200);
+    body = h.length ? '<div class="list">' + h.map(x => '<div class="li static"><div class="grow"><div class="t">' + esc(x.action) + ' — ' + esc(x.item) + (x.member ? ' · ' + esc(x.member) : '') + '</div><div class="s">' + fmtDT(x.when) + ' · ' + esc(x.by) + (teamDesc(x) ? ' · ' + esc(teamDesc(x)) : '') + (x.note ? ' · ' + esc(x.note) : '') + '</div></div></div>').join('') + '</div>' : '<div class="empty card">No history yet.</div>';
+  }
+  setPage('Team gear — ' + owner, '<div class="tabs">' + tabs.map(([k, l, n]) => '<button data-tab="' + k + '" class="' + (tab === k ? 'on' : '') + '">' + l + (n ? ' <span class="badge">' + n + '</span>' : '') + '</button>').join('') + '</div>' + body,
+    { back: '#/team', refreshable: true, noVersion: true });
+  onClick('[data-tab]', (e, b) => location.replace('#/team/o/' + encodeURIComponent(owner) + (b.dataset.tab === 'stock' ? '' : '?tab=' + b.dataset.tab)));
+  if ($('#tgAdd')) $('#tgAdd').onclick = async () => { if (await teamItemForm(null, owner)) render(); };
+});
+
+route(/^team\/item\/([^/]+)$/, async (id) => {
+  if (!adminGuard()) return;
+  let d; try { d = await loadTeam(navigator.onLine !== false); } catch (e) { setPage('Team gear', '<div class="err-msg">' + esc(e.message) + '</div>', { back: '#/team' }); return; }
+  const t = d.items.find(x => x.id === id);
+  if (!t) { setPage('Team gear', '<div class="empty card">Not found.</div>', { back: '#/team' }); return; }
+  const hist = d.history.filter(x => x.teamGearId === id || (t.serial && x.serial && x.serial.toLowerCase() === t.serial.toLowerCase() && x.item === t.name));
+  const row = (l, v) => v ? '<dt>' + l + '</dt><dd>' + esc(v) + '</dd>' : '';
+  setPage(t.name, '<div class="card"><div class="muted small">' + esc(t.specialty) + ' · ' + esc(t.owner) + '</div><div style="font-size:20px;font-weight:700">' + esc(t.name) + '</div>' +
+    '<span class="chip' + (t.status === 'In stock' ? ' good' : t.status === 'Retired' ? '' : ' warn') + '">' + esc(t.status === 'Issued' ? 'Issued to ' + t.issuedToName : t.status) + '</span>' +
+    '<dl class="kv" style="margin-top:10px">' + row('Brand', t.brand) + row('Model', t.model) + row('Size', t.size) + row('Serial', t.serial) + row('Received', t.received && fmtDate(t.received)) + row('Kept at', t.location) + row('Notes', t.notes) + '</dl></div>' +
+    (t.status === 'In stock' ? '<button class="btn primary block" id="tgIssue">Issue to a member</button>' : '') +
+    '<div class="btns" style="margin-top:8px"><button class="btn" id="tgEdit">Edit</button>' +
+    (t.status === 'In stock' ? '<button class="btn" id="tgRetire">Retire</button><button class="btn danger" id="tgDel">Delete</button>' : t.status === 'Retired' ? '<button class="btn" id="tgBack">Put back in stock</button>' : '') + '</div>' +
+    '<div class="section-title">History</div>' + (hist.length ? '<div class="list">' + hist.map(x => '<div class="li static"><div class="grow"><div class="t">' + esc(x.action) + (x.member ? ' — ' + esc(x.member) : '') + '</div><div class="s">' + fmtDT(x.when) + ' · ' + esc(x.by) + (x.note ? ' · ' + esc(x.note) : '') + '</div></div></div>').join('') + '</div>' : '<div class="empty card">No history yet.</div>'),
+  { back: '#/team/o/' + encodeURIComponent(t.owner), noVersion: true });
+  const status = async (st, msg, note) => { if (!needOnline()) return; try { S.team = await api('teamStatus', { id, status: st, note }); store.set('team', S.team); toast(msg); render(); } catch (e) { toast(e.message, 'bad'); } };
+  $('#tgEdit').onclick = async () => { if (await teamItemForm(t)) render(); };
+  if ($('#tgRetire')) $('#tgRetire').onclick = async () => {
+    const v = await formModal({ title: 'Retire ' + t.name, submit: 'Retire', fields: [{ name: 'note', label: 'Why?', required: true, placeholder: 'e.g. failed inspection, worn out, lost' }] });
+    if (v) status('Retired', 'Retired.', v.note);
+  };
+  if ($('#tgBack')) $('#tgBack').onclick = () => status('In stock', 'Back in stock.');
+  if ($('#tgDel')) $('#tgDel').onclick = async () => { if (await confirmBox('Delete this entry? Use it only for something entered by mistake — use Retire for gear taken out of service.', 'Delete', true)) { await status('Removed', 'Deleted.'); location.hash = '#/team/o/' + encodeURIComponent(t.owner); } };
+  if ($('#tgIssue')) $('#tgIssue').onclick = async () => {
+    if (!needOnline()) return;
+    const ms = ((S.boot && S.boot.members) || []).slice().sort((a, b) => a.name.localeCompare(b.name));
+    const v = await formModal({ title: 'Issue ' + t.name, submit: 'Issue', intro: esc(teamDesc(t)),
+      values: { issueDate: todayISO() }, fields: [{ name: 'email', label: 'Member', type: 'select', required: true, options: [['', '— choose —']].concat(ms.map(m => [m.email, m.name])) }, { name: 'issueDate', label: 'Date issued', type: 'date' }] });
+    if (!v || !v.email) return;
+    const send = extra => api('teamIssue', Object.assign({ stockId: id, memberEmail: v.email, issueDate: v.issueDate }, extra || {}));
+    try { await send(); }
+    catch (e) {
+      if (e.code !== 'HAS_CURRENT') { toast(e.message, 'bad'); return; }
+      const name = (ms.find(m => m.email === v.email) || {}).name || 'They';
+      const w = await formModal({ title: 'Their current ' + t.name.toLowerCase(), submit: 'Issue', intro: esc(e.message),
+        values: { owner: t.owner }, fields: [{ name: 'oldTo', label: 'What happens to it?', type: 'select', required: true, options: [['', '— choose —'], ['stock', 'Returned to Team gear stock'], ['keep', name.split(' ')[0] + ' keeps it (listed as “' + t.name + ' (old)”)']] },
+          { name: 'owner', label: 'If returned: whose stock?', type: 'select', options: S.team.owners.map(o => [o, o]) }, { name: 'note', label: 'Condition / reason (optional)' }] });
+      if (!w || !w.oldTo) return;
+      try { await send(w); } catch (e2) { toast(e2.message, 'bad'); return; }
+    }
+    S.memberView = null;
+    if (v.email === me().email) { try { await refreshBoot(false); } catch (e) { /* offline */ } }
+    await loadTeam(true);
+    toast('Issued.'); render();
+  };
 });

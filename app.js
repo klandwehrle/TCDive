@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.14';
+const APP_BUILD = '1.15';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -539,7 +539,7 @@ route(/^$/, () => {
     '<a class="tile" href="#/docs"><span class="ico">📄</span><b>Documents</b><span class="sub">' + plural((S.boot.documents || []).length, 'PDF') + ' · SOPs, manuals</span></a>' +
     '<a class="tile" href="#/offline" id="offTile"><span class="ico">📥</span><b>Offline status</b><span class="sub" data-dlstatus></span></a>' +
     '<a class="tile wide" href="#/scan"><span class="ico">▦</span><div><b>Scan a bag or rope label</b><div class="sub muted small">Opens that bag’s inventory</div></div></a>' +
-    (u.isAdmin ? '<a class="tile" href="#/admin"><span class="ico">⚙️</span><b>Admin</b><span class="sub">Gear lists, members, settings</span></a><a class="tile" href="#/reports"><span class="ico">📋</span><b>Reports</b><span class="sub">Needs attention, history, PDFs</span></a>' : '') +
+    (u.isAdmin ? '<a class="tile" href="#/team"><span class="ico">🎽</span><b>Team gear</b><span class="sub">Spare gear by agency · issue &amp; returns</span></a><a class="tile" href="#/admin"><span class="ico">⚙️</span><b>Admin</b><span class="sub">Gear lists, members, settings</span></a><a class="tile" href="#/reports"><span class="ico">📋</span><b>Reports</b><span class="sub">Needs attention, history, PDFs</span></a>' : '') +
     '<a class="tile" href="#/share"><span class="ico">📲</span><b>Share app</b><span class="sub">QR code &amp; install steps</span></a>' +
     '<a class="tile" href="#/account"><span class="ico">👤</span><b>My account</b><span class="sub">' + esc(u.email) + '</span></a>' +
     '</div>', { refreshable: true });
@@ -784,10 +784,14 @@ route(/^item\/([^/]+)$/, async (gearId, q) => {
     (g.Brand ? '<div class="small">' + esc([g.Brand, g.Model].filter(Boolean).join(' — ')) + '</div>' : '') + '</div>' + chip(g.LastStatus, true) + '</div>' +
     (g.LastChecked ? '<div class="small muted" style="margin-top:6px">Last inspected ' + fmtDT(g.LastChecked) + (g.LastCheckedBy ? ' by ' + esc(g.LastCheckedBy) : '') + '</div>' : '<div class="small muted" style="margin-top:6px">Never inspected</div>') +
     (g.LastNote ? '<div class="damage-note">' + esc(g.LastNote) + '</div>' : '') + '</div>' +
+    (isOldG(g) ? '<div class="lastfound"><b class="h">Old item</b>' + (ctx.self ? 'You' : esc(ctx.name)) + ' kept this after a replacement was issued. Inventory it like the others until it’s returned.' +
+      '<button class="btn primary block" id="retOld" style="margin-top:8px">Returned to Team gear</button></div>' : '') +
 
     // Required details missing (e.g. a newly added item): ask for them first.
     (miss.length ? detailsHtml + inspectHtml : inspectHtml + detailsHtml) +
 
+    (isOldG(g) ? '' : '<button class="btn block" id="replBtn" style="margin-top:12px">🔁 New / replacement issued</button>' +
+      '<div class="help" style="margin-top:-4px">Got a new one? Records the old ' + esc(g.Name.toLowerCase()) + (g.Serial ? ' (serial ' + esc(g.Serial) + ')' : '') + ' in the gear history, then starts fresh details for the new one.</div>') +
     '<div class="section-title">Inspection history</div><div class="list" id="hist"><div class="empty">' + (navigator.onLine ? 'Loading…' : 'Available when online.') + '</div></div>' +
     '<button class="btn danger block" id="rmItem">Remove this item</button>', { back: '#/spec/' + g.SpecialtyID + ctx.qs });
 
@@ -824,6 +828,8 @@ route(/^item\/([^/]+)$/, async (gearId, q) => {
     toast('Details saved.');
     render();
   };
+  if ($('#replBtn')) $('#replBtn').onclick = () => replaceFlow(g, ctx);
+  if ($('#retOld')) $('#retOld').onclick = () => returnOldFlow(g, ctx);
   $('#issSeg [data-no]').onclick = async () => {
     if (!(await confirmBox('Mark <b>' + esc(g.Name) + '</b> as not issued to ' + esc(who) + '? It will be skipped in inventories. Details already entered are kept.', 'Not issued'))) return;
     setIssued('No');
@@ -836,6 +842,59 @@ route(/^item\/([^/]+)$/, async (gearId, q) => {
     }).catch(() => { const h = $('#hist'); if (h) h.innerHTML = '<div class="empty">Could not load history.</div>'; });
   }
 });
+
+const isOldG = g => String(g.Old) === 'Yes';
+const gearHasDetails = g => !notIssuedG(g) && ['Brand', 'Model', 'Serial', 'Size'].some(f => String(g[f] || '').trim());
+async function afterGearChange(ctx) {
+  if (ctx.self) { try { await refreshBoot(false); } catch (e) { /* offline */ } }
+  else S.memberView = null;
+}
+/** What happened to the old one, then where the new one comes from (admins can pick from Team gear stock). */
+async function replaceFlow(g, ctx) {
+  if (!needOnline()) return;
+  const owners = settings().owners || [];
+  const has = gearHasDetails(g);
+  const desc = [g.Brand, g.Model, g.Size && 'size ' + g.Size, g.Serial && 'serial ' + g.Serial].filter(Boolean).join(', ');
+  const fields = [];
+  if (has) fields.push({ name: 'oldTo', label: 'What happened to the old one?', type: 'select', options: [['', '— choose —'], ['stock', 'Returned to Team gear stock'], ['keep', (ctx.self ? 'I’m' : ctx.name.split(' ')[0] + ' is') + ' keeping it (listed as “' + g.Name + ' (old)”)']], required: true },
+    { name: 'owner', label: 'If returned: whose stock?', type: 'select', options: owners.map(o => [o, o]), help: 'Defaults to the owner on the old item.' },
+    { name: 'note', label: 'Condition / reason (optional)', placeholder: 'e.g. torn seal, worn out, wrong size' });
+  if (isAdmin()) fields.push({ name: 'source', label: 'The new one', type: 'select', options: [['type', 'Type in its details'], ['stock', 'Pick it from Team gear stock']] });
+  fields.push({ name: 'issueDate', label: 'Date issued', type: 'date' });
+  const v = await formModal({ title: 'New ' + g.Name.toLowerCase() + ' issued', submit: 'Continue',
+    intro: has ? 'Current: <b>' + esc(desc || g.Name) + '</b>. It will be saved in the gear history.' : 'Records that a new ' + esc(g.Name.toLowerCase()) + ' was issued.',
+    values: { owner: owners.includes(g.Owner) ? g.Owner : owners[0], source: 'type', issueDate: todayISO() }, fields });
+  if (!v) return;
+  if (has && !v.oldTo) { toast('Say what happened to the old one.', 'bad'); return; }
+  let stockId = '';
+  if (v.source === 'stock') {
+    let tl; try { tl = await api('teamList', {}); } catch (e) { toast(e.message, 'bad'); return; }
+    const avail = tl.items.filter(t => t.status === 'In stock' && t.typeId === g.TypeID);
+    if (!avail.length) { toast('No ' + g.Name + ' in Team gear stock. Add it in Team gear, or type in the details.', 'bad'); return; }
+    const pick = await formModal({ title: 'Pick from Team gear', submit: 'Issue', fields: [{ name: 'id', label: g.Name + ' in stock', type: 'select', required: true,
+      options: [['', '— choose —']].concat(avail.map(t => [t.id, t.owner + ' · ' + [t.brand, t.model, t.size && 'size ' + t.size, t.serial && 'SN ' + t.serial].filter(Boolean).join(' · ')])) }] });
+    if (!pick || !pick.id) return;
+    stockId = pick.id;
+  }
+  try {
+    await api('gearReplace', { gearId: g.GearID, oldTo: v.oldTo, owner: v.owner, note: v.note, issueDate: v.issueDate, stockId });
+  } catch (e) { toast(e.message, 'bad'); return; }
+  await afterGearChange(ctx);
+  toast(stockId ? 'Issued from Team gear.' : 'Saved. Enter the new ' + g.Name.toLowerCase() + '’s details.');
+  window.scrollTo(0, 0); render();
+}
+async function returnOldFlow(g, ctx) {
+  if (!needOnline()) return;
+  const owners = settings().owners || [];
+  const v = await formModal({ title: 'Return ' + g.Name, submit: 'Returned', intro: 'It moves into Team gear stock and comes off ' + (ctx.self ? 'your' : esc(ctx.name) + '’s') + ' list.',
+    values: { owner: owners.includes(g.Owner) ? g.Owner : owners[0] },
+    fields: [{ name: 'owner', label: 'Whose stock?', type: 'select', options: owners.map(o => [o, o]) }, { name: 'note', label: 'Condition (optional)' }] });
+  if (!v) return;
+  try { await api('gearReturnOld', { gearId: g.GearID, owner: v.owner, note: v.note }); } catch (e) { toast(e.message, 'bad'); return; }
+  await afterGearChange(ctx);
+  toast('Returned to Team gear.');
+  location.hash = '#/spec/' + g.SpecialtyID + ctx.qs;
+}
 
 function wireItemActions(g, ctx) {
   $('#renItem').onclick = async () => {
