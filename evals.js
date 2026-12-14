@@ -126,14 +126,17 @@ route(/^evals$/, (q) => {
   const mineHtml = (agree.length ? '<div class="section-title"><span>Waiting for you to agree</span><span class="chip warn">' + agree.length + '</span></div><div class="list">' +
       agree.map(e => '<a class="li" href="#/evals/agree/' + encodeURIComponent(e.id) + '"><div class="grow"><div class="t">' + esc(e.form) + '</div><div class="s">Evaluated by ' + esc(e.lead) + ' · ' + ddmmyy(e.date) + ' · ' + sumLine(e) + '</div></div><span class="chip warn">Review</span><span class="chev">›</span></a>').join('') + '</div>' : '') +
     '<div class="section-title"><span>Required evaluations — ' + y + '</span><span class="chip' + (done === evalForms().length && done ? ' good' : '') + '">' + done + ' of ' + evalForms().length + '</span></div>' +
-    '<div class="list">' + evalForms().map(f => {
-      const e = myEval(f.id, y);
+    '<div class="list">' + evalForms().map(f => ({ f, e: myEval(f.id, y) }))
+      .filter(x => !(x.e && x.e.status === 'Pending')) // waiting ones are listed once, at the top
+      .sort((a, b) => ({ undefined: 0, Returned: 1, Approved: 2 }[a.e && a.e.status] - { undefined: 0, Returned: 1, Approved: 2 }[b.e && b.e.status]))
+      .map(({ f, e }) => {
       if (!e) return '<div class="li"><div class="grow"><div class="t">' + esc(f.title) + '</div><div class="s">Not done yet — an evaluator starts this sheet with you</div></div>' + evalChip(null) + '</div>';
       const sub = e.status === 'Approved' ? 'Evaluated by ' + esc(e.lead) + ' · you agreed ' + ddmmyy(e.decidedAt) :
         e.status === 'Returned' ? 'You disagreed: ' + esc(e.leadNote) + ' · back with ' + esc(e.lead) : 'Evaluated by ' + esc(e.lead) + ' · tap to review and agree';
       const href = e.status === 'Pending' ? '#/evals/agree/' : '#/evals/view/';
       return '<a class="li" href="' + href + encodeURIComponent(e.id) + '"><div class="grow"><div class="t">' + esc(f.title) + '</div><div class="s">' + sub + '</div></div>' + evalChip(e) + '<span class="chev">›</span></a>';
     }).join('') + (evalForms().length ? '' : '<div class="empty">No evaluation forms yet.</div>') + '</div>' +
+    (agree.length ? '<p class="small muted" style="margin:6px 2px 0">' + plural(agree.length, 'sheet') + ' waiting for you to agree ' + (agree.length === 1 ? 'is' : 'are') + ' listed at the top.</p>' : '') +
     '<p class="small muted">All ' + evalForms().length + ' evaluations are required every year. Your evaluator fills in the sheet with you; it then shows up here for you to agree to.</p>';
 
   const waiting = evalsGiven().filter(e => e.status === 'Pending').sort((a, b) => String(b.submittedAt).localeCompare(String(a.submittedAt)));
