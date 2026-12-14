@@ -338,13 +338,14 @@ function reqFromForm(r) { const l = REQ_FIELDS.filter(f => r['req_' + f]); if (l
 route(/^admin\/gearlist$/, () => {
   if (!adminGuard()) return;
   const specs = S.boot.specialties || [], types = S.boot.gearTypes || [];
-  setPage('Personal gear list', '<p class="small muted" style="margin-top:0">Every member gets these items in their personal inventory. New items are added to everyone the next time their app syncs. Removing one here doesn’t delete what members already have. Tap an item to choose which details members must fill in for it. Drag ⠿ (or use ↑ ↓) to change the order members see.</p>' +
+  setPage('Personal gear list', '<p class="small muted" style="margin-top:0">Every member gets these items in their personal inventory. New items are added to every member right away. Removing one here doesn’t delete what members already have. Tap an item to choose which details members must fill in for it. Drag ⠿ (or use ↑ ↓) to change the order members see.</p>' +
     '<div data-sort-table="Specialties">' + specs.map(s => {
       const ts = types.filter(t => t.SpecialtyID === s.SpecialtyID);
       return '<div class="specblock"><div class="section-title"><span>' + esc(s.Name) + '</span><span>' + orderBtns('Specialties', s.SpecialtyID) + ' <button class="btn small" data-editspec="' + s.SpecialtyID + '">Edit</button></span></div><div class="list" data-sort-table="GearTypes">' +
         ts.map(t => '<div class="li static"><button class="linkbtn grow" style="text-align:left;color:inherit" data-type="' + t.TypeID + '"><div class="t">' + esc(t.Name) + '</div><div class="s" style="font-weight:400">' + (normReq(t.Required).length ? 'Required: ' + esc(normReq(t.Required).map(f => REQ_LABEL[f]).join(', ')) : 'Nothing required') + '</div></button>' + orderBtns('GearTypes', t.TypeID) + '</div>').join('') +
         '<div class="li static"><button class="btn small" data-addtype="' + s.SpecialtyID + '">+ Item</button><button class="btn small" data-bulktype="' + s.SpecialtyID + '">Bulk add</button></div></div></div>';
-    }).join('') + '</div><button class="btn block" id="addSpec" style="margin-top:12px">+ Add a gear category</button>', { back: '#/admin' });
+    }).join('') + '</div><button class="btn block" id="addSpec" style="margin-top:12px">+ Add a gear category</button>' +
+    '<a class="btn primary block" href="#/admin/gearmatch" style="margin-top:8px">Match everyone’s gear to this list</a>', { back: '#/admin' });
   $('#addSpec').onclick = async () => { const r = await formModal({ title: 'Add gear category', submit: 'Add', fields: [{ name: 'Name', label: 'Category', required: true, placeholder: 'e.g. Ice Rescue Gear' }] }); if (r && await saveRec('Specialties', r)) render(); };
   onClick('[data-editspec]', async (e, b) => {
     const s = specs.find(x => x.SpecialtyID === b.dataset.editspec);
@@ -885,4 +886,68 @@ route(/^admin\/evaluators\/([^/]+)$/, (id) => {
     if (!(await confirmBox('Remove the <b>' + esc(c.name) + '</b> category? People keep their other categories.', 'Remove', true)) || !needOnline()) return;
     try { applyLeadData(await api('leadCatRemove', { id: c.id })); toast('Removed.'); location.hash = '#/admin/evaluators'; } catch (err) { toast(err.message, 'bad'); }
   };
+});
+
+
+/* ---------- Make every member's gear match the gear list ---------- */
+route(/^admin\/gearmatch$/, async () => {
+  if (!adminGuard()) return;
+  setPage('Match everyone’s gear', '<div class="loading">Checking every member’s gear…</div>', { back: '#/admin/gearlist', noVersion: true });
+  if (!needOnline()) return;
+  let data, off = null, removeExtras = false, busy = false;
+  const run = async (apply) => {
+    busy = true;
+    try { data = await api('gearMatch', { assign: off || undefined, removeExtras, apply }, { timeout: 180000 }); }
+    catch (err) { busy = false; setPage('Match everyone’s gear', '<div class="err-msg">' + esc(err.message) + '</div>', { back: '#/admin/gearlist' }); return false; }
+    busy = false;
+    if (!off) { off = {}; Object.keys(data.unassigned).forEach(e => { off[e] = data.unassigned[e].slice(); }); }
+    return true;
+  };
+  const draw = () => {
+    const specs = data.specs, ms = data.members;
+    const changed = ms.filter(m => m.changes), extrasN = ms.reduce((n, m) => n + m.extras.length, 0);
+    const tot = k => ms.reduce((n, m) => n + m[k].length, 0);
+    const line = (m) => {
+      const parts = [];
+      if (m.assign.length) parts.push('<b>Assign</b> ' + m.assign.map(esc).join(', '));
+      if (m.unassign.length) parts.push('<b>Unassign</b> ' + m.unassign.map(esc).join(', '));
+      if (m.add.length) parts.push('<b>Add</b> ' + m.add.map(esc).join(', '));
+      if (m.restore.length) parts.push('<b>Put back</b> (removed earlier, details kept) ' + m.restore.map(esc).join(', '));
+      if (m.rename.length) parts.push('<b>Rename</b> ' + m.rename.map(r => '“' + esc(r.from) + '” → ' + esc(r.to)).join(', '));
+      if (m.extras.length) parts.push((removeExtras ? '<b>Remove</b> ' : '<span class="muted">Extra (kept)</span> ') + m.extras.map(esc).join(', '));
+      return parts.join('<br>');
+    };
+    setPage('Match everyone’s gear',
+      '<p class="small muted" style="margin-top:0">Every member gets every item on the personal gear list for the categories ticked below. Brand, serial, dates and other details on items they already have are never changed.</p>' +
+      '<div class="section-title"><span>Who gets which categories</span><span><button class="btn small" id="gmAll">Tick all</button></span></div>' +
+      '<div class="cgwrap"><table class="cg"><thead><tr><th class="cg-name">Member</th>' + specs.map(sp => '<th>' + esc(sp.name) + '</th>').join('') + '</tr></thead><tbody>' +
+      ms.map(m => '<tr><th class="cg-name">' + esc(m.name) + (m.pending ? '<div class="tiny muted" style="font-weight:400">not signed up yet</div>' : '') + '</th>' + specs.map(sp => {
+        const on = !(off[m.email] || []).includes(sp.id);
+        return '<td><label style="display:flex;justify-content:center;align-items:center;min-height:44px;cursor:pointer"><input type="checkbox" data-m="' + esc(m.email) + '" data-sp="' + esc(sp.id) + '"' + (on ? ' checked' : '') + ' style="width:22px;height:22px"></label></td>';
+      }).join('') + '</tr>').join('') + '</tbody></table></div>' +
+      '<label class="f row" style="margin-top:12px"><input type="checkbox" id="gmExtras"' + (removeExtras ? ' checked' : '') + ' style="width:22px;height:22px"> <b>Also remove extra items</b></label>' +
+      '<div class="help" style="margin-top:-6px">Items members added themselves, items no longer on the list, and duplicates' + (extrasN ? ' — ' + extrasN + ' found' : ' — none found') + '. Removed items stay in the sheet (Active = No).</div>' +
+      '<div class="section-title"><span>Changes</span><span class="chip' + (changed.length ? ' warn' : ' good') + '">' + (changed.length ? plural(changed.length, 'member') : 'Everyone matches') + '</span></div>' +
+      (changed.length ? '<div class="small" style="margin-bottom:8px">' + [['add', 'item', 'to add'], ['restore', 'item', 'to put back'], ['rename', 'item', 'to rename'], ['assign', 'category', 'to assign'], ['unassign', 'category', 'to unassign']].filter(x => tot(x[0])).map(x => '<b>' + tot(x[0]) + '</b> ' + (tot(x[0]) === 1 ? x[1] : x[1] === 'category' ? 'categories' : x[1] + 's') + ' ' + x[2]).join(' · ') + (removeExtras && extrasN ? ' · <b>' + plural(extrasN, 'item') + '</b> to remove' : '') + '</div>' +
+        '<div class="list">' + changed.map(m => '<div class="li static"><div class="grow"><div class="t">' + esc(m.name) + '</div><div class="s" style="font-weight:400">' + line(m) + '</div></div></div>').join('') + '</div>' : '') +
+      (!removeExtras && extrasN ? '<div class="section-title"><span>Extra items (kept)</span></div><div class="list">' + ms.filter(m => m.extras.length && !m.changes).map(m => '<div class="li static"><div class="grow"><div class="t">' + esc(m.name) + '</div><div class="s" style="font-weight:400">' + m.extras.map(esc).join(', ') + '</div></div></div>').join('') + '</div>' : '') +
+      '<div class="submitbar"><div class="inner"><div class="grow progress">' + (changed.length ? '<b>' + plural(changed.length, 'member') + '</b> to update' : 'Nothing to change') + '</div><button class="btn primary" id="gmApply"' + (changed.length ? '' : ' disabled') + '>Apply</button></div></div>',
+    { back: '#/admin/gearlist', keepScroll: true, noVersion: true });
+    const again = async () => { if (busy) return; if (await run(false)) keepScrollRender(draw); };
+    $$('[data-m]').forEach(cb => cb.onchange = () => {
+      const l = off[cb.dataset.m] = (off[cb.dataset.m] || []).filter(x => x !== cb.dataset.sp);
+      if (!cb.checked) l.push(cb.dataset.sp);
+      again();
+    });
+    $('#gmAll').onclick = () => { Object.keys(off).forEach(e => { off[e] = []; }); again(); };
+    $('#gmExtras').onchange = e => { removeExtras = e.target.checked; again(); };
+    $('#gmApply').onclick = async () => {
+      if (!(await confirmBox('Update gear for <b>' + plural(changed.length, 'member') + '</b>?', 'Apply'))) return;
+      $('#gmApply').disabled = true; toast('Updating…');
+      if (!(await run(true))) return;
+      try { await refreshBoot(false); } catch (e) { /* offline */ }
+      await run(false); toast('Done — everyone’s gear matches the list.'); keepScrollRender(draw);
+    };
+  };
+  if (await run(false)) draw();
 });
