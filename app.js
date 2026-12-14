@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.16.1';
+const APP_BUILD = '1.17';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -549,7 +549,7 @@ route(/^$/, () => {
       const tm = S.team || store.get('team'); if (!tm) return 'Spare gear by agency · issue &amp; returns';
       const y = String(new Date().getFullYear()), due = tm.items.filter(t => t.status === 'In stock' && String(t.lastInspected || '').slice(0, 4) !== y).length;
       return due ? '<b>' + due + ' due</b> for annual inspection' : 'Annual inspections done for ' + y;
-    })() + '</span></a><a class="tile" href="#/admin"><span class="ico">⚙️</span><b>Admin</b><span class="sub">Gear lists, members, settings</span></a><a class="tile" href="#/reports"><span class="ico">📋</span><b>Reports</b><span class="sub">Needs attention, history, PDFs</span></a>' : '') +
+    })() + '</span></a>' + (((S.boot && S.boot.gearTypes) || []).some(t => Number(t.ServiceMonths) > 0) ? '<a class="tile" href="#/service"><span class="ico">🔧</span><b>' + esc(svcTitle()) + '</b><span class="sub">Log services, see what’s due</span></a>' : '') + '<a class="tile" href="#/admin"><span class="ico">⚙️</span><b>Admin</b><span class="sub">Gear lists, members, settings</span></a><a class="tile" href="#/reports"><span class="ico">📋</span><b>Reports</b><span class="sub">Needs attention, history, PDFs</span></a>' : '') +
     '<a class="tile" href="#/share"><span class="ico">📲</span><b>Share app</b><span class="sub">QR code &amp; install steps</span></a>' +
     '<a class="tile" href="#/account"><span class="ico">👤</span><b>My account</b><span class="sub">' + esc(u.email) + '</span></a>' +
     '</div>', { refreshable: true });
@@ -731,7 +731,7 @@ route(/^spec\/([^/]+)$/, async (specId, q) => {
     '<a class="rigcard" style="background:var(--brand-2)" href="#/speccheck/' + specId + ctx.qs + '"><b>✓ Check all ' + esc(spec.Name.toLowerCase()) + '</b><span>' + (d ? 'Check in progress — tap to continue' : 'Go down the list and mark each item good, missing or damaged') + '</span></a>' +
     '<div class="section-title">Items</div><div class="list">' + gear.map(g => notIssuedG(g) ?
       '<a class="li notissued" href="#/item/' + g.GearID + ctx.qs + '"><div class="grow"><div class="t">' + esc(g.Name) + '</div><div class="s">Not issued to ' + (ctx.self ? 'you' : esc(ctx.name)) + '</div></div><span class="chip">Not issued</span><span class="chev">›</span></a>' :
-      '<a class="li" href="#/item/' + g.GearID + ctx.qs + '"><div class="grow"><div class="t">' + esc(g.Name) + '</div>' + (gearSub(g) ? '<div class="s">' + gearSub(g) + '</div>' : '') +
+      '<a class="li" href="#/item/' + g.GearID + ctx.qs + '"><div class="grow"><div class="t">' + esc(g.Name) + (svcMonthsFor(g.TypeID) && ['overdue', 'soon'].includes(svcState(g.LastService, svcMonthsFor(g.TypeID)).s) ? ' ' + svcChip(g.LastService, svcMonthsFor(g.TypeID)) : '') + '</div>' + (gearSub(g) ? '<div class="s">' + gearSub(g) + '</div>' : '') +
       (missingReq(g).length ? '<div class="warn-tag">⚠ ' + esc(needsText(missingReq(g))) + '</div>' : '') +
       (g.LastChecked ? '<div class="s">Checked ' + fmtDate(g.LastChecked) + (g.LastNote ? ' — ' + esc(g.LastNote) : '') + '</div>' : '') + '</div>' + chip(g.LastStatus, true) + '<span class="chev">›</span></a>'
     ).join('') + (gear.length ? '' : '<div class="empty">No items.</div>') + '</div>' +
@@ -799,6 +799,8 @@ route(/^item\/([^/]+)$/, async (gearId, q) => {
     (isOldG(g) ? '<div class="lastfound"><b class="h">Old item</b>' + (ctx.self ? 'You' : esc(ctx.name)) + ' kept this after a replacement was issued. Inventory it like the others until it’s returned.' +
       '<button class="btn primary block" id="retOld" style="margin-top:8px">Returned to Team gear</button></div>' : '') +
 
+    (svcMonthsFor(g.TypeID) && !notIssuedG(g) ? svcBoxHtml({ last: g.LastService, by: g.ServiceBy, note: g.ServiceNote }, svcMonthsFor(g.TypeID)) : '') +
+
     // Required details missing (e.g. a newly added item): ask for them first.
     (miss.length ? detailsHtml + inspectHtml : inspectHtml + detailsHtml) +
 
@@ -841,6 +843,7 @@ route(/^item\/([^/]+)$/, async (gearId, q) => {
     render();
   };
   if ($('#replBtn')) $('#replBtn').onclick = () => replaceFlow(g, ctx);
+  if ($('#svcLog')) $('#svcLog').onclick = () => svcLogModal('Service — ' + g.Name + (ctx.self ? '' : ' (' + ctx.name + ')'), [{ kind: 'member', id: g.GearID }], async () => { await afterGearChange(ctx); render(); });
   if ($('#retOld')) $('#retOld').onclick = () => returnOldFlow(g, ctx);
   $('#issSeg [data-no]').onclick = async () => {
     if (!(await confirmBox('Mark <b>' + esc(g.Name) + '</b> as not issued to ' + esc(who) + '? It will be skipped in inventories. Details already entered are kept.', 'Not issued'))) return;
@@ -856,6 +859,41 @@ route(/^item\/([^/]+)$/, async (gearId, q) => {
 });
 
 const isOldG = g => String(g.Old) === 'Yes';
+const svcTitle = () => { const ts = ((S.boot && S.boot.gearTypes) || []).filter(t => Number(t.ServiceMonths) > 0); return ts.length === 1 ? ts[0].Name.replace(/\s*\(old\)$/, '') + ' servicing' : 'Gear servicing'; };
+/* ---------- servicing (e.g. regs every 2 years) ---------- */
+const svcMonthsFor = typeId => { const t = ((S.boot && S.boot.gearTypes) || []).find(x => x.TypeID === typeId); return t ? Number(t.ServiceMonths) || 0 : 0; };
+/** Good through the end of the month it comes due (same rule as cylinders). */
+function svcDue(last, months) {
+  if (!/^\d{4}-\d\d-\d\d$/.test(String(last || '')) || !months) return '';
+  const [y, m] = last.split('-').map(Number); const end = new Date(y, m - 1 + months + 1, 0);
+  return end.getFullYear() + '-' + String(end.getMonth() + 1).padStart(2, '0') + '-' + String(end.getDate()).padStart(2, '0');
+}
+function svcState(last, months) {
+  const due = svcDue(last, months); if (!due) return { s: 'none', due: '' };
+  const t = todayISO(), soon = new Date(); soon.setDate(soon.getDate() + 60);
+  const soonIso = soon.getFullYear() + '-' + String(soon.getMonth() + 1).padStart(2, '0') + '-' + String(soon.getDate()).padStart(2, '0');
+  return { s: due < t ? 'overdue' : due <= soonIso ? 'soon' : 'ok', due };
+}
+function svcChip(last, months) {
+  const st = svcState(last, months);
+  return st.s === 'none' ? '<span class="chip warn">No service date</span>' : st.s === 'overdue' ? '<span class="chip bad">Service overdue</span>'
+    : st.s === 'soon' ? '<span class="chip warn">Service due ' + ddmmyy(st.due) + '</span>' : '<span class="chip good">Serviced</span>';
+}
+function svcBoxHtml(x, months) {
+  const st = svcState(x.last, months);
+  return '<div class="section-title">Service (every ' + plural(months, 'month') + ')</div><div class="card"><div class="row"><div class="grow">' +
+    (x.last ? 'Last serviced ' + fmtDate(x.last) + (x.by ? ' by ' + esc(x.by) : '') + '<div class="small muted">Next due ' + fmtDate(st.due) + '</div>' : 'No service date recorded') +
+    (x.note ? '<div class="small">' + esc(x.note) + '</div>' : '') + '</div>' + svcChip(x.last, months) + '</div>' +
+    (isAdmin() ? '<button class="btn block" id="svcLog" style="margin-top:10px">Log service</button>' : '') + '</div>';
+}
+async function svcLogModal(title, items, after) {
+  if (!needOnline()) return;
+  const v = await formModal({ title, submit: 'Save', values: { date: todayISO() },
+    fields: [{ name: 'date', label: 'Service date', type: 'date', required: true }, { name: 'by', label: 'Serviced by', placeholder: 'e.g. shop or technician' }, { name: 'note', label: 'Notes', placeholder: 'e.g. full service kit, IP checked' }] });
+  if (!v) return;
+  try { const r = await api('gearService', { items, date: v.date, by: v.by, note: v.note }); toast('Service logged for ' + plural(r.serviced, 'item') + '.'); if (after) await after(); }
+  catch (e) { toast(e.message, 'bad'); }
+}
 const gearHasDetails = g => !notIssuedG(g) && ['Brand', 'Model', 'Serial', 'Size'].some(f => String(g[f] || '').trim());
 async function afterGearChange(ctx) {
   if (ctx.self) { try { await refreshBoot(false); } catch (e) { /* offline */ } }

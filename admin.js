@@ -175,6 +175,7 @@ route(/^admin$/, () => {
     '<a class="li" href="#/admin/catalog"><div class="grow"><div class="t">Brands &amp; items</div><div class="s">Fix typos, merge or remove brands and models</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/reports/completion"><div class="grow"><div class="t">Inventory completion &amp; assignments</div><div class="s">Who’s done, who isn’t; which categories each member has</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/cyl"><div class="grow"><div class="t">Scuba cylinders</div><div class="s">Add cylinders, hydro &amp; visual dates, print list</div></div><span class="chev">›</span></a>' +
+    '<a class="li" href="#/service"><div class="grow"><div class="t">Gear servicing</div><div class="s">Log when regs (and anything with a service interval) are serviced</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/team"><div class="grow"><div class="t">Team gear</div><div class="s">Spare gear by agency (TCSO / LFD) — issue, returns, history</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/admin/evaluators"><div class="grow"><div class="t">Evaluators</div><div class="s">Who can log tank tests and give each kind of evaluation</div></div><span class="chev">›</span></a>' +
     '<a class="li" href="#/admin/evalforms"><div class="grow"><div class="t">Evaluation forms</div><div class="s">Skills check sheets evaluators fill in</div></div><span class="chev">›</span></a>' +
@@ -343,8 +344,8 @@ route(/^admin\/gearlist$/, () => {
     '<div data-sort-table="Specialties">' + specs.map(s => {
       const ts = types.filter(t => t.SpecialtyID === s.SpecialtyID);
       return '<div class="specblock"><div class="section-title"><span>' + esc(s.Name) + '</span><span>' + orderBtns('Specialties', s.SpecialtyID) + ' <button class="btn small" data-editspec="' + s.SpecialtyID + '">Edit</button></span></div><div class="list" data-sort-table="GearTypes">' +
-        ts.map(t => '<div class="li static"><button class="linkbtn grow" style="text-align:left;color:inherit" data-type="' + t.TypeID + '"><div class="t">' + esc(t.Name) + '</div><div class="s" style="font-weight:400">' + (normReq(t.Required).length ? 'Required: ' + esc(normReq(t.Required).map(f => REQ_LABEL[f]).join(', ')) : 'Nothing required') + '</div></button>' + orderBtns('GearTypes', t.TypeID) + '</div>').join('') +
-        '<div class="li static"><button class="btn small" data-addtype="' + s.SpecialtyID + '">+ Item</button><button class="btn small" data-bulktype="' + s.SpecialtyID + '">Bulk add</button></div></div></div>';
+        ts.map(t => '<div class="li static"><button class="linkbtn grow" style="text-align:left;color:inherit" data-type="' + t.TypeID + '"><div class="t">' + esc(t.Name) + '</div><div class="s" style="font-weight:400">' + (normReq(t.Required).length ? 'Required: ' + esc(normReq(t.Required).map(f => REQ_LABEL[f]).join(', ')) : 'Nothing required') + (Number(t.ServiceMonths) ? ' · service every ' + plural(Number(t.ServiceMonths), 'month') : '') + '</div></button>' + orderBtns('GearTypes', t.TypeID) + '</div>').join('') +
+        '<div class="li static"><button class="btn small" data-addtype="' + s.SpecialtyID + '">+ Item</button><button class="btn small" data-bulktype="' + s.SpecialtyID + '">Bulk add</button>' + (ts.length > 1 ? '<button class="btn small" data-merge="' + s.SpecialtyID + '">Combine items</button>' : '') + '</div></div></div>';
     }).join('') + '</div><button class="btn block" id="addSpec" style="margin-top:12px">+ Add a gear category</button>' +
     '<a class="btn primary block" href="#/admin/gearmatch" style="margin-top:8px">Match everyone’s gear to this list</a>', { back: '#/admin' });
   $('#addSpec').onclick = async () => { const r = await formModal({ title: 'Add gear category', submit: 'Add', fields: [{ name: 'Name', label: 'Category', required: true, placeholder: 'e.g. Ice Rescue Gear' }] }); if (r && await saveRec('Specialties', r)) render(); };
@@ -359,15 +360,35 @@ route(/^admin\/gearlist$/, () => {
     const r = await formModal({ title: 'Add item', submit: 'Add', values: reqValues('Brand'), fields: [{ name: 'Name', label: 'Item', required: true }].concat(reqCheckboxes()) });
     if (r && await saveRec('GearTypes', { SpecialtyID: b.dataset.addtype, Name: r.Name, Required: reqFromForm(r) })) render();
   });
+  onClick('[data-merge]', async (e, b) => {
+    const ts = types.filter(t => t.SpecialtyID === b.dataset.merge);
+    const spec = specs.find(x => x.SpecialtyID === b.dataset.merge) || {};
+    const r = await formModal({ title: 'Combine items — ' + spec.Name, submit: 'Next',
+      intro: 'Tick the items to combine into one (e.g. 1st Stage and OCTO → Regs). Every member’s gear, Team gear stock and the brand list are updated.',
+      values: {}, fields: ts.map((t, i) => ({ name: 'c' + i, label: t.Name, type: 'checkbox' })).concat([{ name: 'name', label: 'New item name', required: true, placeholder: 'e.g. Regs' },
+        { name: 'months', label: 'Needs service every (months)', type: 'number', placeholder: 'blank = no service tracking', help: 'e.g. 24 = every 2 years' }]) });
+    if (!r) return;
+    const picked = ts.filter((t, i) => r['c' + i]);
+    if (!picked.length) { toast('Tick at least one item.', 'bad'); return; }
+    if (!(await confirmBox('Combine <b>' + picked.map(t => esc(t.Name)).join(' + ') + '</b> into <b>' + esc(r.name) + '</b>?<br><br>' +
+      'Each member ends up with one ' + esc(r.name) + '. If someone has details on more than one (e.g. a 1st stage and an octo serial), the most complete one is kept and the others’ brand, serial and dates are copied into its notes. Inventory history is kept.', 'Combine'))) return;
+    if (!needOnline()) return;
+    try {
+      const x = await api('gearTypeMerge', { typeIds: picked.map(t => t.TypeID), name: r.name, serviceMonths: r.months });
+      await refreshBoot(false); S.team = null; S.memberView = null;
+      toast('Combined — ' + plural(x.members, 'member') + ' and ' + plural(x.team, 'Team gear item') + ' updated.'); render();
+    } catch (err) { toast(err.message, 'bad'); }
+  });
   onClick('[data-bulktype]', (e, b) => bulkPrompt('Add items', 'One item per line. Each starts with only Brand required — tap an item afterward to change that.', 'GearTypes', 'SpecialtyID', b.dataset.bulktype));
   onClick('[data-type]', async (e, b) => {
     const t = types.find(x => x.TypeID === b.dataset.type);
-    const r = await formModal({ title: t.Name, values: Object.assign({ Name: t.Name }, reqValues(t.Required)),
-      intro: 'Renaming only changes the name for members who get it from now on. Required details apply to every member’s ' + esc(t.Name) + ' right away.',
-      fields: [{ name: 'Name', label: 'Name', required: true }].concat(reqCheckboxes()), actions: [{ label: 'Remove from list', value: 'remove', danger: true }] });
+    const r = await formModal({ title: t.Name, values: Object.assign({ Name: t.Name, ServiceMonths: t.ServiceMonths || '' }, reqValues(t.Required)),
+      intro: 'Renaming only changes the name for members who get it from now on (use Combine items to rename everyone’s). Required details apply to every member’s ' + esc(t.Name) + ' right away.',
+      fields: [{ name: 'Name', label: 'Name', required: true }].concat(reqCheckboxes(), [{ name: 'ServiceMonths', label: 'Needs service every (months)', type: 'number', placeholder: 'blank = no service tracking', help: 'e.g. 24 for regs serviced every 2 years. Shows on the servicing page.' }]),
+      actions: [{ label: 'Remove from list', value: 'remove', danger: true }] });
     if (!r) return;
     if (r._action === 'remove') { if (await removeRec('GearTypes', t.TypeID, t.Name)) render(); return; }
-    if (await saveRec('GearTypes', { TypeID: t.TypeID, Name: r.Name, Required: reqFromForm(r) })) render();
+    if (await saveRec('GearTypes', { TypeID: t.TypeID, Name: r.Name, Required: reqFromForm(r), ServiceMonths: r.ServiceMonths })) render();
   });
 });
 
@@ -1059,6 +1080,7 @@ route(/^team\/item\/([^/]+)$/, async (id) => {
   setPage(t.name, '<div class="card"><div class="muted small">' + esc(t.specialty) + ' · ' + esc(t.owner) + '</div><div style="font-size:20px;font-weight:700">' + esc(t.name) + '</div>' +
     '<span class="chip' + (t.status === 'In stock' ? ' good' : t.status === 'Retired' ? '' : ' warn') + '">' + esc(t.status === 'Issued' ? 'Issued to ' + t.issuedToName : t.status) + '</span>' +
     '<dl class="kv" style="margin-top:10px">' + row('Brand', t.brand) + row('Model', t.model) + row('Size', t.size) + row('Serial', t.serial) + row('Received', t.received && fmtDate(t.received)) + row('Kept at', t.location) + row('Notes', t.notes) + '</dl></div>' +
+    (svcMonthsFor(t.typeId) && t.status !== 'Retired' ? svcBoxHtml({ last: t.lastService, by: t.serviceBy, note: t.serviceNote }, svcMonthsFor(t.typeId)) : '') +
     (t.status === 'In stock' ? '<div class="section-title">Annual inspection</div><div class="card"><div class="row"><div class="grow">' +
       (t.lastInspected ? 'Last inspected ' + fmtDate(t.lastInspected) + (t.lastInspBy ? ' by ' + esc(t.lastInspBy) : '') + (t.pendingInsp ? ' <span class="muted small">(uploads when online)</span>' : '') : 'Never inspected') +
       (t.lastInspNote ? '<div class="damage-note">' + esc(t.lastInspNote) + '</div>' : '') + '</div>' + inspChip(t) + '</div>' +
@@ -1070,6 +1092,7 @@ route(/^team\/item\/([^/]+)$/, async (id) => {
   { back: '#/team/o/' + encodeURIComponent(t.owner), noVersion: true });
   const status = async (st, msg, note) => { if (!needOnline()) return; try { S.team = await api('teamStatus', { id, status: st, note }); store.set('team', S.team); toast(msg); render(); } catch (e) { toast(e.message, 'bad'); } };
   $('#tgEdit').onclick = async () => { if (await teamItemForm(t)) render(); };
+  if ($('#svcLog')) $('#svcLog').onclick = () => svcLogModal('Service — ' + t.name + (t.serial ? ' SN ' + t.serial : ''), [{ kind: 'team', id: t.id }], async () => { await loadTeam(true); render(); });
   if ($('#tgInspect')) $('#tgInspect').onclick = async () => {
     const bad = t.lastResult === 'Damaged' || t.lastResult === 'Missing';
     const r = await formModal({ title: 'Inspect ' + t.name, submit: 'Save inspection', intro: esc(teamDesc(t)),
@@ -1144,5 +1167,40 @@ route(/^team\/inspect\/([^/]+)$/, async (owner) => {
     };
   };
   window.scrollTo(0, 0);
+  draw();
+});
+
+
+/* ---------- Gear servicing (regs every 2 years, etc.) ---------- */
+route(/^service$/, async (q) => {
+  if (!adminGuard()) return;
+  setPage(svcTitle(), '<div class="loading">Loading…</div>', { back: '#/' });
+  if (!needOnline()) return;
+  let d; try { d = await api('serviceList', {}); } catch (e) { setPage(svcTitle(), '<div class="err-msg">' + esc(e.message) + '</div>', { back: '#/' }); return; }
+  const tab = (q && q.tab) || 'due';
+  const sel = new Set();
+  d.items.forEach(x => { x.st = svcState(x.lastService, x.months); });
+  const rank = { overdue: 0, none: 1, soon: 2, ok: 3 };
+  const draw = () => {
+    const due = d.items.filter(x => x.st.s !== 'ok');
+    const list = (tab === 'due' ? due : d.items).slice().sort((a, b) => rank[a.st.s] - rank[b.st.s] || String(a.st.due).localeCompare(String(b.st.due)) || String(a.member || a.owner).localeCompare(String(b.member || b.owner)));
+    const row = x => '<div class="li static svcrow"><label style="display:flex;align-items:center;padding-right:8px;cursor:pointer"><input type="checkbox" data-sel="' + esc(x.kind + ':' + x.id) + '"' + (sel.has(x.kind + ':' + x.id) ? ' checked' : '') + ' style="width:22px;height:22px"></label>' +
+      '<a class="grow" style="color:inherit;text-decoration:none" href="' + (x.kind === 'team' ? '#/team/item/' + encodeURIComponent(x.id) : '#/item/' + encodeURIComponent(x.id) + '?m=' + encodeURIComponent(x.memberEmail)) + '">' +
+      '<div class="t">' + esc(x.kind === 'team' ? x.owner + ' stock' : x.member) + ' — ' + esc(x.name) + '</div><div class="s">' + esc([x.brand, x.model, x.serial && 'SN ' + x.serial].filter(Boolean).join(' · ') || 'No details') +
+      ' · ' + (x.lastService ? 'last ' + ddmmyy(x.lastService) + ', due ' + ddmmyy(x.st.due) : 'never logged') + '</div></a>' + svcChip(x.lastService, x.months) + '</div>';
+    const counts = { overdue: 0, none: 0, soon: 0 }; d.items.forEach(x => { if (counts[x.st.s] !== undefined) counts[x.st.s]++; });
+    setPage(svcTitle(), '<div class="stats"><div class="stat"><b style="color:var(--bad)">' + counts.overdue + '</b><span>overdue</span></div><div class="stat"><b style="color:var(--warn)">' + counts.soon + '</b><span>due in 60 days</span></div><div class="stat"><b>' + counts.none + '</b><span>no service date</span></div></div>' +
+      '<p class="small muted" style="margin-top:0">' + d.types.map(t => esc(t.name) + ': every ' + plural(t.months, 'month')).join(' · ') + '. Members’ items and Team gear stock. Tick the ones that were serviced and tap <b>Mark serviced</b> — handy when a batch comes back from the shop.</p>' +
+      '<div class="tabs"><button data-tab="due" class="' + (tab === 'due' ? 'on' : '') + '">Needs service <span class="badge">' + due.length + '</span></button><button data-tab="all" class="' + (tab === 'all' ? 'on' : '') + '">All</button></div>' +
+      (list.length ? '<div class="row" style="margin:6px 0"><button class="btn small" id="svAll">Tick all shown</button><div class="grow"></div></div><div class="list">' + list.map(row).join('') + '</div>' : '<div class="empty card">Nothing needs service.</div>') +
+      (d.types.length ? '' : '<div class="lastfound">No item has a service interval yet. Set one in Admin → Personal gear list → tap an item → “Needs service every (months)”.</div>') +
+      '<div class="submitbar"><div class="inner"><div class="grow progress"><b>' + sel.size + '</b> ticked</div><button class="btn primary" id="svMark"' + (sel.size ? '' : ' disabled') + '>Mark serviced</button></div></div>',
+    { back: '#/', keepScroll: true, noVersion: true });
+    $$('[data-sel]').forEach(cb => cb.onchange = () => { cb.checked ? sel.add(cb.dataset.sel) : sel.delete(cb.dataset.sel); keepScrollRender(draw); });
+    onClick('[data-tab]', (e, b) => location.replace('#/service' + (b.dataset.tab === 'due' ? '' : '?tab=' + b.dataset.tab)));
+    if ($('#svAll')) $('#svAll').onclick = () => { list.forEach(x => sel.add(x.kind + ':' + x.id)); keepScrollRender(draw); };
+    $('#svMark').onclick = () => svcLogModal('Mark ' + plural(sel.size, 'item') + ' serviced', Array.from(sel).map(k => { const i = k.indexOf(':'); return { kind: k.slice(0, i), id: k.slice(i + 1) }; }),
+      async () => { S.memberView = null; S.team = null; try { await refreshBoot(false); } catch (e) { /* */ } render(); });
+  };
   draw();
 });
