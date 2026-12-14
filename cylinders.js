@@ -173,8 +173,32 @@ async function cylLog(c, test) {
   const noChange = mode === 'same';
   if (result === 'Fail' && (noChange ? !prevNotes : !v.notes) && !(await confirmBox('Save a <b>failed</b> ' + (hydro ? 'hydro test' : 'visual inspection') + ' without a note about why?', 'Save anyway', true))) return;
   enqueue({ kind: 'cylLog', cylId: c.id, test, result, date: v.date, inspector: v.inspector, notes: noChange ? prevNotes : v.notes, noChange });
-  toast(result === 'Fail' ? 'Saved — cylinder marked Out of service and Leads alerted.' : 'Saved.');
   render();
+  if (!hydro && result === 'Pass') await hydroHeadsUp(c, v.date);
+  toast(result === 'Fail' ? 'Saved — cylinder marked Out of service and Leads alerted.' : 'Saved.');
+}
+
+/** After a passed visual: tell the inspector if the bottle's hydro comes due within 12 months (or is overdue). */
+async function hydroHeadsUp(c, visualDate) {
+  const due = cylRecalc(Object.assign({}, c)).hydroDue;
+  const from = /^\d{4}-\d\d-\d\d$/.test(String(visualDate || '')) ? visualDate : todayISO();
+  const [y, m, d] = from.split('-').map(Number);
+  const limit = new Date(y + 1, m - 1, d);
+  const limitIso = limit.getFullYear() + '-' + String(limit.getMonth() + 1).padStart(2, '0') + '-' + String(limit.getDate()).padStart(2, '0');
+  let title, msg;
+  if (!due) { title = 'No hydro date on record'; msg = 'This bottle has no hydro test date in the app. Check the date stamped on the tank and have an admin add it.'; }
+  else if (due < from) { title = 'Hydro is overdue'; msg = 'This bottle was due for hydro on'; }
+  else if (due <= limitIso) { title = 'Hydro due within 12 months'; msg = 'This bottle is due for hydro within the next 12 months.'; }
+  else return;
+  await new Promise(resolve => {
+    $('#modalRoot').innerHTML = '<div class="modal-back"><div class="modal" role="alertdialog" aria-labelledby="hhT"><h3 id="hhT">⚠️ ' + esc(title) + '</h3>' +
+      '<div class="small muted" style="margin-bottom:8px">' + esc(cylName(c)) + (c.type ? ' · ' + esc(c.type) : '') + '</div>' +
+      '<p style="margin:0 0 6px">' + esc(msg) + '</p>' +
+      (due ? '<div style="font-size:22px;font-weight:700;margin:4px 0 14px">' + (due < from ? '' : 'Due: ') + esc(fmtDate(due)) + '</div>' : '') +
+      '<div class="btns"><button class="btn primary block" data-ok>OK</button></div></div></div>';
+    $('#modalRoot [data-ok]').onclick = () => { closeModal(); resolve(); };
+    $('#modalRoot [data-ok]').focus();
+  });
 }
 
 async function cylEdit(c) {
