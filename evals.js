@@ -142,7 +142,8 @@ route(/^evals$/, (q) => {
   const waiting = evalsGiven().filter(e => e.status === 'Pending').sort((a, b) => String(b.submittedAt).localeCompare(String(a.submittedAt)));
   const agreed = evalsGiven().filter(e => e.status === 'Approved' && e.year === y).sort((a, b) => String(b.decidedAt).localeCompare(String(a.decidedAt)));
   const row = (e, chip) => '<a class="li" href="#/evals/do/' + encodeURIComponent(e.formId) + '?member=' + encodeURIComponent(e.memberEmail) + '&id=' + encodeURIComponent(e.id) + '"><div class="grow"><div class="t">' + esc(e.member) + ' — ' + esc(e.form) + '</div><div class="s">' +
-    (e.status === 'Returned' ? '<b>Disagreed:</b> ' + esc(e.leadNote) : e.status === 'Approved' ? 'Agreed ' + ddmmyy(e.decidedAt) : 'Sent ' + fmtDT(e.submittedAt) + (e.pending ? ' · uploads when you have signal' : '')) + '</div></div>' + chip + '<span class="chev">›</span></a>';
+    (!evalMembers().some(m => m.email === e.memberEmail) ? '<b style="color:var(--bad)">⚠ Sent to ' + esc(e.memberEmail) + ', which isn’t on the member list — tap to fix</b>' :
+      e.status === 'Returned' ? '<b>Disagreed:</b> ' + esc(e.leadNote) : e.status === 'Approved' ? 'Agreed ' + ddmmyy(e.decidedAt) : 'Sent ' + fmtDT(e.submittedAt) + (e.pending ? ' · uploads when you have signal' : '')) + '</div></div>' + chip + '<span class="chev">›</span></a>';
   const giveHtml = '<a class="btn primary block" href="#/evals/new">+ Start an evaluation</a>' +
     (back.length ? '<div class="section-title"><span>Disagreed — review and resend</span><span class="chip bad">' + back.length + '</span></div><div class="list">' + back.map(e => row(e, evalChip(e, true))).join('') + '</div>' : '') +
     '<div class="section-title"><span>Waiting for the member to agree</span><span class="chip">' + waiting.length + '</span></div>' +
@@ -185,6 +186,8 @@ route(/^evals\/new$/, (q) => {
 route(/^evals\/do\/([^/]+)$/, (formId, q) => {
   const f = evalForms().find(x => x.id === formId);
   const member = q && q.member ? evalMembers().find(m => m.email === q.member) : null;
+  const stuck = q && q.id ? evalsGiven().find(e => e.id === q.id) : null;
+  if (stuck && (!f || !member || !canEvalForm(f))) { stuckEval(stuck, !member ? 'member' : !f ? 'form' : 'perm'); return; }
   if (!f || !canEvalForm(f) || !member) { location.replace(isEvaluator() ? '#/evals/new' : '#/evals'); return; }
   const y = thisYear();
   // A specific sheet (from the Evaluate members list) wins; otherwise the newest one this year.
@@ -195,8 +198,10 @@ route(/^evals\/do\/([^/]+)$/, (formId, q) => {
     setPage(f.title, '<div class="lastfound"><b class="h">Waiting for ' + esc(member.name) + ' to agree</b>Sent ' + fmtDT(existing.submittedAt) + '. ' +
       (existing.pending ? 'It uploads when this phone has signal.' : 'It’s on their home screen in the app.') + '</div>' +
       '<div class="card" style="padding:8px">' + evalSheetHtml(existing, '') + '</div>' +
-      '<div class="btns"><a class="btn" href="#/evals/do/' + encodeURIComponent(formId) + '?member=' + encodeURIComponent(member.email) + '&id=' + encodeURIComponent(existing.id) + '&edit=1">Change and resend</a><button class="btn danger" id="evDel">Delete</button></div>', { back: '#/evals?tab=give' });
+      '<div class="btns"><a class="btn" href="#/evals/do/' + encodeURIComponent(formId) + '?member=' + encodeURIComponent(member.email) + '&id=' + encodeURIComponent(existing.id) + '&edit=1">Change and resend</a><button class="btn" id="evMove">Send to a different member</button><button class="btn danger" id="evDel">Delete</button></div>' +
+      '<p class="small muted">' + esc(member.name.split(' ')[0]) + ' doesn’t see it? They may have signed up with a different email — use <b>Send to a different member</b> to pick their account.</p>', { back: '#/evals/new?member=' + encodeURIComponent(member.email) });
     $('#evDel').onclick = () => deleteEval(existing, '#/evals?tab=give');
+    $('#evMove').onclick = () => reassignEval(existing);
     return;
   }
   const key = 'eval:' + formId + ':' + member.email;
@@ -240,6 +245,33 @@ route(/^evals\/do\/([^/]+)$/, (formId, q) => {
   draw();
 });
 
+/** A sheet the evaluator can't open normally: its email isn't on the member list, or its form was removed. */
+function stuckEval(e, why) {
+  const canFix = e.status !== 'Approved' && (e.leadEmail === me().email || isAdmin());
+  setPage(e.form || 'Evaluation', '<div class="err-msg">' + (why === 'member'
+      ? '<b>This sheet was sent to ' + esc(e.memberEmail) + '</b>, which isn’t on the member list, so ' + esc(e.member || 'the member') + ' can’t see it. Usually they signed up with a different email, or their email was changed. Send it to the right member, or delete it.'
+      : why === 'perm' ? '<b>You’re not listed as a ' + esc((evalForms().find(x => x.id === e.formId) || {}).category || '') + ' evaluator</b> (Admin → Evaluators), so you can’t change this sheet. You can still view it, send it to the right member, or delete it.'
+      : '<b>This evaluation form was removed</b> from the list. The sheet below is kept as it was sent.' + (canFix ? ' Delete it if it’s no longer needed.' : '')) + '</div>' +
+    '<div class="card" style="padding:8px">' + evalSheetHtml(e, '') + '</div>' +
+    (canFix ? '<div class="btns">' + (why !== 'form' ? '<button class="btn primary" id="evMove">Send to a different member</button>' : '') + '<button class="btn danger" id="evDel">Delete</button></div>' : ''),
+  { back: '#/evals?tab=give', noVersion: true });
+  if ($('#evMove')) $('#evMove').onclick = () => reassignEval(e);
+  if ($('#evDel')) $('#evDel').onclick = () => deleteEval(e, '#/evals?tab=give');
+}
+async function reassignEval(e, back) {
+  if (!needOnline()) return;
+  const ms = evalMembers().filter(m => m.email !== e.leadEmail).sort((a, b) => a.name.localeCompare(b.name));
+  const guess = ms.find(m => m.email !== e.memberEmail && e.member && m.name.toLowerCase() === String(e.member).toLowerCase()); // e.g. their other account
+  const v = await formModal({ title: 'Send to a different member', submit: 'Send', intro: esc(e.form) + ' — currently addressed to ' + esc(e.memberEmail) + '.',
+    values: { email: guess ? guess.email : '' }, fields: [{ name: 'email', label: 'Member', type: 'select', required: true, options: [['', '— choose —']].concat(ms.map(m => [m.email, m.name + ' (' + m.email + ')'])) }] });
+  if (!v || !v.email) return;
+  try { await api('evalReassign', { id: e.id, memberEmail: v.email }); } catch (err) { toast(err.message, 'bad'); return; }
+  try { await refreshBoot(false); } catch (x) { /* */ }
+  const m = ms.find(x => x.email === v.email);
+  toast('Sent to ' + (m ? m.name : v.email) + ' to agree.');
+  location.hash = back || '#/evals/new?member=' + encodeURIComponent(v.email);
+}
+
 /** Delete a sheet sent by mistake (only before the member agrees). A sheet still waiting to upload is just cancelled. */
 async function deleteEval(e, back, draftKey) {
   if (!e) return;
@@ -257,19 +289,20 @@ async function deleteEval(e, back, draftKey) {
 
 /* ---------- view / print one sheet ---------- */
 function findEval(id) {
-  const pools = [(S.boot && S.boot.myEvals) || [], toAgree(), evalsGiven(), (S.evalYear && S.evalYear.evals) || []];
+  const pools = [(S.boot && S.boot.myEvals) || [], toAgree(), evalsGiven(), (S.evalYear && S.evalYear.evals) || [], (S.evalYear && S.evalYear.orphans) || []];
   for (const p of pools) { const e = p.find(x => x.id === id); if (e) return e; }
   return null;
 }
 route(/^evals\/view\/([^/]+)$/, (id) => {
   const e = findEval(id);
   if (!e) { setPage('Evaluation', '<div class="empty card">Not found on this phone. Sync and try again.</div>', { back: '#/evals' }); return; }
-  const back = S.evalYear && S.evalYear.evals.some(x => x.id === id) && e.memberEmail !== me().email && e.leadEmail !== me().email ? '#/evals/year/' + e.year
+  const back = S.evalYear && (S.evalYear.evals.concat(S.evalYear.orphans || [])).some(x => x.id === id) && e.memberEmail !== me().email && e.leadEmail !== me().email ? '#/evals/year/' + e.year
     : e.memberEmail === me().email ? '#/evals' : '#/evals?tab=give';
   const canDel = e.status !== 'Approved' && (e.leadEmail === me().email || isAdmin());
-  setPage(e.form, '<div class="btns noprint" style="margin-bottom:10px"><button class="btn" id="evPrint">Print / Save PDF</button>' + (canDel ? '<button class="btn danger" id="evDel">Delete</button>' : '') + '</div><div class="card" style="padding:8px">' + evalSheetHtml(e, '') + '</div>', { back, noVersion: true });
+  setPage(e.form, '<div class="btns noprint" style="margin-bottom:10px"><button class="btn" id="evPrint">Print / Save PDF</button>' + (canDel && isEvaluator() ? '<button class="btn" id="evMove">Send to a different member</button>' : '') + (canDel ? '<button class="btn danger" id="evDel">Delete</button>' : '') + '</div><div class="card" style="padding:8px">' + evalSheetHtml(e, '') + '</div>', { back, noVersion: true });
   $('#evPrint').onclick = async () => printSheets([evalSheetHtml(e, await evalLogo())]);
   if ($('#evDel')) $('#evDel').onclick = () => deleteEval(e, back);
+  if ($('#evMove')) $('#evMove').onclick = () => reassignEval(e, back);
 });
 
 /* ---------- member: agree ---------- */
@@ -330,6 +363,9 @@ route(/^evals\/year\/(\d{4})$/, async (year) => {
       return '<td class="cg-no"><button data-ev="' + esc(e.id) + '">Waiting to agree<small>' + esc(e.lead) + '</small></button></td>';
     }).join('') + '</tr>').join('') + '</tbody></table></div>' +
     '<p class="small muted noprint">Tap a cell to view or print that sheet (the small name is the evaluator), or a member’s name to print all their agreed sheets.</p>' +
+    ((data.orphans || []).length ? '<div class="section-title"><span>⚠ Sheets nobody can see</span><span class="chip bad">' + data.orphans.length + '</span></div>' +
+      '<p class="small muted" style="margin-top:0">Sent to an email that isn’t an active member (wrong or old email, or removed member). Open one to send it to the right member or delete it.</p><div class="list">' +
+      data.orphans.map(o => '<a class="li" href="#/evals/view/' + encodeURIComponent(o.id) + '"><div class="grow"><div class="t">' + esc(o.member || o.memberEmail) + ' — ' + esc(o.form) + '</div><div class="s">' + esc(o.memberEmail) + ' · by ' + esc(o.lead) + ' · ' + ddmmyy(o.date) + '</div></div><span class="chev">›</span></a>').join('') + '</div>' : '') +
     '<div class="btns noprint"><button class="btn primary" id="evPrintAll"' + (evs.some(e => e.status === 'Approved') ? '' : ' disabled') + '>Print / Save PDF — all agreed ' + year + '</button></div>',
   { back: '#/evals', noVersion: true });
   $('#evYearSel').onchange = e => { location.hash = '#/evals/year/' + e.target.value; };

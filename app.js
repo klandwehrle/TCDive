@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.18.3';
+const APP_BUILD = '1.18.4';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
