@@ -319,3 +319,14 @@ body.sorting, body.sorting * { cursor: grabbing !important; user-select: none !i
 
 .partblock { border: 1px solid var(--line, #dde3ea); border-radius: 12px; padding: 10px 12px 2px; margin-bottom: 12px; }
 .parthead { font-weight: 700; margin-bottom: 6px; }
+
+/* Grids (evaluations by year, inventory completion): wrap headings and cells so every column fits */
+table.cg thead th { white-space: normal; line-height: 1.2; vertical-align: bottom; }
+table.cg td button { white-space: normal; line-height: 1.2; }
+.cg-hint { font-size: 12px; color: var(--muted); text-align: right; margin: 4px 2px 0; }
+@media (max-width: 560px) {
+  table.cg .cg-name { min-width: 74px; max-width: 96px; font-size: 12.5px; padding: 7px 5px; }
+  table.cg thead th { font-size: 10.5px; padding: 7px 2px; letter-spacing: -.1px; }
+  table.cg td button { font-size: 11.5px; padding: 5px 2px; min-height: 44px; }
+  table.cg td button small { font-size: 10px; }
+}

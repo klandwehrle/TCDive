@@ -318,7 +318,7 @@ route(/^evals\/year\/(\d{4})$/, async (year) => {
     '<div class="card noprint"><label class="f" style="margin:0"><span>Year</span><select id="evYearSel">' + data.years.map(y => '<option' + (y === year ? ' selected' : '') + '>' + y + '</option>').join('') + '</select></label>' +
     (data.folderUrl ? '<a class="btn block" style="margin-top:10px" href="' + esc(data.folderUrl) + '" target="_blank" rel="noopener">📁 Open ' + year + ' PDF folder in Google Drive</a>' : '<div class="help" style="margin-top:8px">The ' + year + ' Drive folder is created when the first member agrees to an evaluation that year.</div>') + '</div>' +
     '<div class="stats"><div class="stat"><b style="color:var(--good)">' + full + '</b><span>of ' + data.members.length + ' members finished all ' + forms.length + '</span></div><div class="stat"><b style="color:var(--bad)">' + (data.members.length - full) + '</b><span>still missing required evaluations</span></div><div class="stat"><b style="color:var(--warn)">' + pending.length + '</b><span>waiting for the member to agree</span></div></div>' +
-    '<div class="cgwrap"><table class="cg"><thead><tr><th class="cg-name">Member</th>' + forms.map(f => '<th>' + esc(f.title) + '</th>').join('') + '</tr></thead><tbody>' +
+    '<div class="cgwrap"><table class="cg"><thead><tr><th class="cg-name">Member</th>' + forms.map(f => '<th>' + esc(f.title).replace(/\//g, '/<wbr>') + '</th>').join('') + '</tr></thead><tbody>' +
     data.members.map(m => '<tr><th class="cg-name"><button class="linkbtn" style="color:inherit;text-align:left" data-mprint="' + esc(m.email) + '">' + esc(m.name) + '</button>' + (m.pending ? '<div class="tiny muted" style="font-weight:400">not signed up yet</div>' : '') + '</th>' + forms.map(f => {
       const e = best(m.email, f.id);
       if (!e) return '<td class="cg-no"><button disabled style="cursor:default">Not done</button></td>';
@@ -330,6 +330,7 @@ route(/^evals\/year\/(\d{4})$/, async (year) => {
     '<div class="btns noprint"><button class="btn primary" id="evPrintAll"' + (evs.some(e => e.status === 'Approved') ? '' : ' disabled') + '>Print / Save PDF — all agreed ' + year + '</button></div>',
   { back: '#/evals', noVersion: true });
   $('#evYearSel').onchange = e => { location.hash = '#/evals/year/' + e.target.value; };
+  const wrap = $('.cgwrap'); if (wrap && wrap.scrollWidth > wrap.clientWidth + 2) wrap.insertAdjacentHTML('afterend', '<div class="cg-hint noprint">Swipe sideways to see all ' + forms.length + ' evaluations →</div>');
   onClick('[data-ev]', (e, b) => { location.hash = '#/evals/view/' + encodeURIComponent(b.dataset.ev); });
   onClick('[data-mprint]', async (e, b) => {
     const list = approvedOf(b.dataset.mprint);
