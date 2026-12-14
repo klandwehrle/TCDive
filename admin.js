@@ -970,14 +970,34 @@ function groupBySpec(list, specOf) {
 async function teamItemForm(t, owner) {
   const d = await loadTeam();
   const typeOpts = [['', '— choose —']].concat(d.types.map(x => [x.typeId, x.specialty + ' – ' + x.name]));
+  let picked = { Brand: '', Model: '' };
+  const typeName = form => { const x = d.types.find(y => y.typeId === form.elements.typeId.value); return x ? x.name : ''; };
   const v = await formModal({ title: t ? 'Edit ' + t.name : 'Add to Team gear', submit: 'Save',
-    values: t ? { typeId: t.typeId, owner: t.owner, brand: t.brand, model: t.model, size: t.size, serial: t.serial, received: t.received, location: t.location, notes: t.notes } : { owner, received: todayISO() },
+    values: t ? { typeId: t.typeId, owner: t.owner, size: t.size, serial: t.serial, received: t.received, location: t.location, notes: t.notes } : { owner, received: todayISO() },
     fields: [{ name: 'typeId', label: 'Item', type: 'select', options: typeOpts, required: true }, { name: 'owner', label: 'Owned by', type: 'select', options: d.owners.map(o => [o, o]) },
-      { name: 'brand', label: 'Brand' }, { name: 'model', label: 'Model' }, { name: 'size', label: 'Size' }, { name: 'serial', label: 'Serial number' },
-      { name: 'received', label: 'Received', type: 'date' }, { name: 'location', label: 'Where it’s kept', placeholder: 'e.g. Station 1 gear room, bin 3' }, { name: 'notes', label: 'Notes', type: 'textarea', rows: 2 }] });
+      { type: 'html', html: comboHtml('Brand', t ? t.brand : '', 'Brand', 'Start typing a brand') + comboHtml('Model', t ? t.model : '', 'Model', 'Pick a brand first') },
+      { name: 'size', label: 'Size' }, { name: 'serial', label: 'Serial number' },
+      { name: 'received', label: 'Received', type: 'date' }, { name: 'location', label: 'Where it’s kept', placeholder: 'e.g. Station 1 gear room, bin 3' }, { name: 'notes', label: 'Notes', type: 'textarea', rows: 2 }],
+    onOpen: form => {
+      const w = wireBrandItem(form, () => typeName(form));
+      form.elements.typeId.addEventListener('change', w.gearChanged);
+      const orig = form.onsubmit;
+      form.onsubmit = async e => {
+        e.preventDefault();
+        if (!form.elements.typeId.value) { toast('Pick the item.', 'bad'); return; }
+        const bm = await checkBrandItem(form, typeName(form), []); // existing brand/model spelling wins; new ones are confirmed first
+        if (!bm) return;
+        picked = bm;
+        orig.call(form, e);
+      };
+    } });
   if (!v || !needOnline()) return null;
-  try { S.team = await api('teamSave', { item: Object.assign({ id: t ? t.id : '' }, v) }); store.set('team', S.team); toast('Saved.'); return S.team; }
-  catch (e) { toast(e.message, 'bad'); return null; }
+  try {
+    S.team = await api('teamSave', { item: { id: t ? t.id : '', typeId: v.typeId, owner: v.owner, brand: picked.Brand, model: picked.Model, size: v.size, serial: v.serial, received: v.received, location: v.location, notes: v.notes } });
+    store.set('team', S.team); toast('Saved.');
+    refreshBoot(false).catch(() => {}); // picks up any new brand / model for everyone's lists
+    return S.team;
+  } catch (e) { toast(e.message, 'bad'); return null; }
 }
 
 route(/^team$/, async () => {

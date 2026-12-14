@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.15';
+const APP_BUILD = '1.15.1';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -680,18 +680,20 @@ function wireCombo(input, opts) {
 }
 
 /** Wires Brand → Item fields inside a form. Item only offers the chosen brand's items. */
-function wireBrandItem(form, gearName) {
+function wireBrandItem(form, gearNameOrFn) {
+  const gn = () => typeof gearNameOrFn === 'function' ? gearNameOrFn() : gearNameOrFn;
   const bIn = form.elements.Brand, mIn = form.elements.Model;
   const sync = () => {
     const has = !!bIn.value.trim();
     mIn.disabled = !has;
-    mIn.placeholder = has ? (itemList(bIn.value, gearName).length ? 'Start typing to pick a model' : 'No items for this brand yet — type to add one') : 'Pick a brand first';
+    mIn.placeholder = has ? (itemList(bIn.value, gn()).length ? 'Start typing to pick a model' : 'No items for this brand yet — type to add one') : 'Pick a brand first';
   };
   wireCombo(bIn, { options: brandList, noun: 'brand', empty: 'No brands yet — type one to add it',
-    onPick: v => { if (mIn.value && !itemList(v, gearName).some(i => lcs(i) === lcs(mIn.value))) mIn.value = ''; sync(); if (v) setTimeout(() => mIn.focus(), 0); },
-    onType: () => { if (mIn.value && !itemList(bIn.value, gearName).some(i => lcs(i) === lcs(mIn.value))) mIn.value = ''; sync(); } });
-  wireCombo(mIn, { options: () => itemList(bIn.value, gearName), noun: 'item', empty: 'No items for this brand yet — type one to add it' });
+    onPick: v => { if (mIn.value && !itemList(v, gn()).some(i => lcs(i) === lcs(mIn.value))) mIn.value = ''; sync(); if (v) setTimeout(() => mIn.focus(), 0); },
+    onType: () => { if (mIn.value && !itemList(bIn.value, gn()).some(i => lcs(i) === lcs(mIn.value))) mIn.value = ''; sync(); } });
+  wireCombo(mIn, { options: () => itemList(bIn.value, gn()), noun: 'item', empty: 'No items for this brand yet — type one to add it' });
   sync();
+  return { sync, gearChanged: () => { if (mIn.value && !itemList(bIn.value, gn()).some(x => lcs(x) === lcs(mIn.value))) mIn.value = ''; sync(); } };
 }
 
 /** Before saving: brand is required; anything typed that isn't in the list yet is confirmed so typos don't become new brands. */
