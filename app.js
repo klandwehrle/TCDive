@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.18.5';
+const APP_BUILD = '1.18.6';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -750,6 +750,7 @@ route(/^spec\/([^/]+)$/, async (specId, q) => {
   const spec = (S.boot.specialties || []).find(s => s.SpecialtyID === specId);
   if (!spec) { location.hash = '#/personal' + ctx.qs; return; }
   const gear = ctx.gear.filter(g => g.SpecialtyID === specId).sort((a, b) => (Number(a.Order) || 999) - (Number(b.Order) || 999));
+  const since = q && /^\d{4}-\d\d-\d\d$/.test(q.since || '') ? q.since : ''; // opened from Inventory completion
   const d = S.drafts['spec:' + ctx.email + ':' + specId];
   setPage(spec.Name, (ctx.self ? '' : '<div class="ok-msg">' + esc(ctx.name) + '</div>') +
     '<a class="rigcard" style="background:var(--brand-2)" href="#/speccheck/' + specId + ctx.qs + '"><b>✓ Check all ' + esc(spec.Name.toLowerCase()) + '</b><span>' + (d ? 'Check in progress — tap to continue' : 'Go down the list and mark each item good, missing or damaged') + '</span></a>' +
@@ -757,7 +758,8 @@ route(/^spec\/([^/]+)$/, async (specId, q) => {
       '<a class="li notissued" href="#/item/' + g.GearID + ctx.qs + '"><div class="grow"><div class="t">' + esc(g.Name) + '</div><div class="s">Not issued to ' + (ctx.self ? 'you' : esc(ctx.name)) + '</div></div><span class="chip">Not issued</span><span class="chev">›</span></a>' :
       '<a class="li" href="#/item/' + g.GearID + ctx.qs + '"><div class="grow"><div class="t">' + esc(g.Name) + (svcMonthsFor(g.TypeID) && ['overdue', 'soon'].includes(svcState(g.LastService, svcMonthsFor(g.TypeID)).s) ? ' ' + svcChip(g.LastService, svcMonthsFor(g.TypeID)) : '') + '</div>' + (gearSub(g) ? '<div class="s">' + gearSub(g) + '</div>' : '') +
       (missingReq(g).length ? '<div class="warn-tag">⚠ ' + esc(needsText(missingReq(g))) + '</div>' : '') +
-      (g.LastChecked ? '<div class="s">Checked ' + fmtDate(g.LastChecked) + (g.LastNote ? ' — ' + esc(g.LastNote) : '') + '</div>' : '') + '</div>' + chip(g.LastStatus, true) + '<span class="chev">›</span></a>'
+      (g.LastChecked ? '<div class="s">Checked ' + fmtDate(g.LastChecked) + (g.LastNote ? ' — ' + esc(g.LastNote) : '') + '</div>' : '') + '</div>' +
+      (since && (!g.LastChecked || new Date(g.LastChecked).getTime() < new Date(since + 'T00:00:00').getTime()) ? '<span class="chip warn">Not since ' + ddmmyy(since) + '</span>' : chip(g.LastStatus, true)) + '<span class="chev">›</span></a>'
     ).join('') + (gear.length ? '' : '<div class="empty">No items.</div>') + '</div>' +
     '<button class="btn block" id="addItem">+ Add an item</button>', { back: '#/personal' + ctx.qs, refreshable: ctx.self });
   $('#addItem').onclick = async () => {

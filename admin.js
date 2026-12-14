@@ -782,11 +782,12 @@ route(/^reports\/completion$/, async () => {
       const un = c.state === 'unassigned';
       const info = un ? 'This category is not assigned to ' + esc(m.name) + '. It doesn’t appear in their app and isn’t counted.' :
         c.state === 'complete' ? 'Complete — inventoried ' + ddmmyy(c.date) + ' (' + plural(c.items, 'item') + ').' :
-        'Not complete: ' + [c.notChecked && c.notChecked + ' of ' + c.items + ' items not inventoried since ' + ddmmyy(since), c.needDetails && c.needDetails + ' missing required details', !c.items && 'no items'].filter(Boolean).join('; ') + '.';
+        'Not complete: ' + [c.notChecked && c.notChecked + ' of ' + c.items + ' items not inventoried since ' + ddmmyy(since), c.needDetails && c.needDetails + ' missing required details', !c.items && 'no items'].filter(Boolean).join('; ') + '.' +
+        blockersHtml(c.blockers, since);
       const r = await formModal({ title: m.name + ' — ' + sp.name, intro: info, submit: '',
         actions: (un ? [] : [{ label: 'Open their ' + sp.name, value: 'open' }]).concat([{ label: (un ? 'Assign ' : 'Unassign ') + sp.name, value: 'toggle', danger: !un }]) });
       if (!r) return;
-      if (r._action === 'open') { location.hash = '#/spec/' + spId + '?m=' + encodeURIComponent(email) + '&reload=1'; return; }
+      if (r._action === 'open') { location.hash = '#/spec/' + spId + '?m=' + encodeURIComponent(email) + '&reload=1' + (since ? '&since=' + since : ''); return; }
       if (!needOnline()) return;
       if (!un && !(await confirmBox('Unassign <b>' + esc(sp.name) + '</b> from ' + esc(m.name) + '? It disappears from their app and from reports. Their items and history are kept and come back if you assign it again.', 'Unassign', true))) return;
       try { await api('assign', { email, specialtyId: spId, assigned: un }); toast(un ? 'Assigned.' : 'Unassigned.'); S.memberView = null; load(); } catch (err) { toast(err.message, 'bad'); }
@@ -795,6 +796,18 @@ route(/^reports\/completion$/, async () => {
   };
   await load();
 });
+
+/** Exactly which items keep a category from counting as complete, and why. */
+function blockersHtml(list, since) {
+  const rows = (list || []).map(b => {
+    const why = [];
+    if (!b.lastChecked) why.push('never inventoried');
+    else if (b.before) why.push('last inventoried ' + ddmmyy(b.lastChecked) + ', before ' + ddmmyy(since));
+    if ((b.missing || []).length) why.push('needs ' + b.missing.map(f => (REQ_LABEL[f] || f).toLowerCase()).join(', '));
+    return '<li><b>' + esc(b.name) + '</b> — ' + esc(why.join('; ')) + (b.old ? ' <span class="muted">(kept after a replacement)</span>' : '') + '</li>';
+  });
+  return rows.length ? '<div class="lastfound" style="margin-top:10px"><b class="h">Holding it up</b><ul style="margin:4px 0 0;padding-left:18px">' + rows.join('') + '</ul></div>' : '';
+}
 
 async function emailModal(ms, since) {
   const cand = ms.filter(m => m.completeCount > 0);
