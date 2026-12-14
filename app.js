@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.15.1';
+const APP_BUILD = '1.16';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -114,7 +114,13 @@ function gearArrays() {
 }
 
 /** Apply a queued change to the local copy so the phone shows it before it uploads. */
+function applyTeamInspect(op) {
+  if (!S.team) return;
+  op.lines.forEach(l => { const t = S.team.items.find(x => x.id === l.id); if (t && (!t.lastInspected || t.lastInspected <= op.completedAt)) Object.assign(t, { lastInspected: op.completedAt, lastResult: l.status, lastInspNote: l.note || '', lastInspBy: me().name, pendingInsp: true }); });
+  store.set('team', S.team);
+}
 function applyLocal(op, replay) {
+  if (op.kind === 'teamInspect') { if (!S.team) S.team = store.get('team'); applyTeamInspect(op); return; }
   if (!S.boot) return;
   if (op.kind === 'gear') {
     const g = op.gear;
@@ -539,7 +545,11 @@ route(/^$/, () => {
     '<a class="tile" href="#/docs"><span class="ico">📄</span><b>Documents</b><span class="sub">' + plural((S.boot.documents || []).length, 'PDF') + ' · SOPs, manuals</span></a>' +
     '<a class="tile" href="#/offline" id="offTile"><span class="ico">📥</span><b>Offline status</b><span class="sub" data-dlstatus></span></a>' +
     '<a class="tile wide" href="#/scan"><span class="ico">▦</span><div><b>Scan a bag or rope label</b><div class="sub muted small">Opens that bag’s inventory</div></div></a>' +
-    (u.isAdmin ? '<a class="tile" href="#/team"><span class="ico">🎽</span><b>Team gear</b><span class="sub">Spare gear by agency · issue &amp; returns</span></a><a class="tile" href="#/admin"><span class="ico">⚙️</span><b>Admin</b><span class="sub">Gear lists, members, settings</span></a><a class="tile" href="#/reports"><span class="ico">📋</span><b>Reports</b><span class="sub">Needs attention, history, PDFs</span></a>' : '') +
+    (u.isAdmin ? '<a class="tile" href="#/team"><span class="ico">🎽</span><b>Team gear</b><span class="sub">' + (() => {
+      const tm = S.team || store.get('team'); if (!tm) return 'Spare gear by agency · issue &amp; returns';
+      const y = String(new Date().getFullYear()), due = tm.items.filter(t => t.status === 'In stock' && String(t.lastInspected || '').slice(0, 4) !== y).length;
+      return due ? '<b>' + due + ' due</b> for annual inspection' : 'Annual inspections done for ' + y;
+    })() + '</span></a><a class="tile" href="#/admin"><span class="ico">⚙️</span><b>Admin</b><span class="sub">Gear lists, members, settings</span></a><a class="tile" href="#/reports"><span class="ico">📋</span><b>Reports</b><span class="sub">Needs attention, history, PDFs</span></a>' : '') +
     '<a class="tile" href="#/share"><span class="ico">📲</span><b>Share app</b><span class="sub">QR code &amp; install steps</span></a>' +
     '<a class="tile" href="#/account"><span class="ico">👤</span><b>My account</b><span class="sub">' + esc(u.email) + '</span></a>' +
     '</div>', { refreshable: true });

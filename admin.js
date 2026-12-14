@@ -958,8 +958,17 @@ async function loadTeam(force) {
   if (S.team && !force) return S.team;
   if (navigator.onLine === false) { const c = store.get('team'); if (c) return (S.team = c); throw new Error('Team gear needs a connection the first time.'); }
   S.team = await api('teamList', {});
+  S.queue.filter(op => op.kind === 'teamInspect').forEach(applyTeamInspect); // inspections still waiting to upload
   store.set('team', S.team);
   return S.team;
+}
+const yearNow = () => String(new Date().getFullYear());
+const inspThisYear = t => String(t.lastInspected || '').slice(0, 4) === yearNow();
+function inspChip(t) {
+  if (!t.lastInspected) return '<span class="chip warn">Inspection due</span>';
+  const d = ddmmyy(t.lastInspected);
+  if (t.lastResult === 'Damaged' || t.lastResult === 'Missing') return '<span class="chip bad">' + esc(t.lastResult) + ' ' + d + '</span>';
+  return inspThisYear(t) ? '<span class="chip good">✓ ' + d + '</span>' : '<span class="chip warn">Due · last ' + d + '</span>';
 }
 const teamDesc = t => [t.brand, t.model, t.size && 'size ' + t.size, t.serial && 'SN ' + t.serial].filter(Boolean).join(' · ');
 function groupBySpec(list, specOf) {
@@ -1020,10 +1029,13 @@ route(/^team\/o\/([^/]+)$/, async (owner, q) => {
   const stock = mine.filter(t => t.status === 'In stock'), retired = mine.filter(t => t.status === 'Retired');
   const issued = d.issued.filter(g => g.owner === owner).sort((a, b) => String(a.member).localeCompare(String(b.member)));
   const tabs = [['stock', 'In stock', stock.length], ['issued', 'Issued', issued.length], ['retired', 'Retired', retired.length], ['history', 'History', '']];
-  const stockRow = t => '<a class="li" href="#/team/item/' + encodeURIComponent(t.id) + '"><div class="grow"><div class="t">' + esc(t.name) + '</div><div class="s">' + esc(teamDesc(t) || 'No details') + (t.location ? ' · ' + esc(t.location) : '') + '</div></div><span class="chev">›</span></a>';
+  const stockRow = t => '<a class="li" href="#/team/item/' + encodeURIComponent(t.id) + '"><div class="grow"><div class="t">' + esc(t.name) + '</div><div class="s">' + esc(teamDesc(t) || 'No details') + (t.location ? ' · ' + esc(t.location) : '') + '</div></div>' + (t.status === 'In stock' ? inspChip(t) : '') + '<span class="chev">›</span></a>';
+  const doneN = stock.filter(inspThisYear).length;
   const grouped = (list, row, spec) => list.length ? groupBySpec(list, spec).map(([k, xs]) => '<div class="section-title"><span>' + esc(k) + '</span><span class="chip">' + xs.length + '</span></div><div class="list">' + xs.map(row).join('') + '</div>').join('') : '<div class="empty card">Nothing here.</div>';
   let body;
-  if (tab === 'stock') body = '<button class="btn primary block" id="tgAdd">+ Add to ' + esc(owner) + ' stock</button>' + grouped(stock, stockRow, t => t.specialty);
+  if (tab === 'stock') body = (stock.length ? '<a class="rigcard" href="#/team/inspect/' + encodeURIComponent(owner) + '"><b>✓ Annual inspection ' + yearNow() + ' — ' + doneN + ' of ' + stock.length + ' done</b><span>' +
+      (doneN === stock.length ? 'Everything in stock has been inspected this year.' : 'Go down the list and mark each item good, damaged or missing') + '</span></a>' : '') +
+    '<button class="btn block" id="tgAdd">+ Add to ' + esc(owner) + ' stock</button>' + grouped(stock, stockRow, t => t.specialty);
   else if (tab === 'retired') body = grouped(retired, stockRow, t => t.specialty);
   else if (tab === 'issued') body = '<p class="small muted" style="margin-top:0">Members’ gear with Owner ' + esc(owner) + '. Tap one to open it.</p>' +
     grouped(issued, g => '<a class="li" href="#/item/' + encodeURIComponent(g.gearId) + '?m=' + encodeURIComponent(g.memberEmail) + '"><div class="grow"><div class="t">' + esc(g.member) + ' — ' + esc(g.name) + '</div><div class="s">' + esc(teamDesc(g)) + (g.issueDate ? ' · issued ' + fmtDate(g.issueDate) : '') + '</div></div>' + (g.old ? '<span class="chip warn">Old</span>' : '') + '<span class="chev">›</span></a>', g => g.specialty);
@@ -1047,13 +1059,27 @@ route(/^team\/item\/([^/]+)$/, async (id) => {
   setPage(t.name, '<div class="card"><div class="muted small">' + esc(t.specialty) + ' · ' + esc(t.owner) + '</div><div style="font-size:20px;font-weight:700">' + esc(t.name) + '</div>' +
     '<span class="chip' + (t.status === 'In stock' ? ' good' : t.status === 'Retired' ? '' : ' warn') + '">' + esc(t.status === 'Issued' ? 'Issued to ' + t.issuedToName : t.status) + '</span>' +
     '<dl class="kv" style="margin-top:10px">' + row('Brand', t.brand) + row('Model', t.model) + row('Size', t.size) + row('Serial', t.serial) + row('Received', t.received && fmtDate(t.received)) + row('Kept at', t.location) + row('Notes', t.notes) + '</dl></div>' +
-    (t.status === 'In stock' ? '<button class="btn primary block" id="tgIssue">Issue to a member</button>' : '') +
+    (t.status === 'In stock' ? '<div class="section-title">Annual inspection</div><div class="card"><div class="row"><div class="grow">' +
+      (t.lastInspected ? 'Last inspected ' + fmtDate(t.lastInspected) + (t.lastInspBy ? ' by ' + esc(t.lastInspBy) : '') + (t.pendingInsp ? ' <span class="muted small">(uploads when online)</span>' : '') : 'Never inspected') +
+      (t.lastInspNote ? '<div class="damage-note">' + esc(t.lastInspNote) + '</div>' : '') + '</div>' + inspChip(t) + '</div>' +
+      '<button class="btn block" id="tgInspect" style="margin-top:10px">Inspect this item</button></div>' +
+      '<button class="btn primary block" id="tgIssue">Issue to a member</button>' : '') +
     '<div class="btns" style="margin-top:8px"><button class="btn" id="tgEdit">Edit</button>' +
     (t.status === 'In stock' ? '<button class="btn" id="tgRetire">Retire</button><button class="btn danger" id="tgDel">Delete</button>' : t.status === 'Retired' ? '<button class="btn" id="tgBack">Put back in stock</button>' : '') + '</div>' +
     '<div class="section-title">History</div>' + (hist.length ? '<div class="list">' + hist.map(x => '<div class="li static"><div class="grow"><div class="t">' + esc(x.action) + (x.member ? ' — ' + esc(x.member) : '') + '</div><div class="s">' + fmtDT(x.when) + ' · ' + esc(x.by) + (x.note ? ' · ' + esc(x.note) : '') + '</div></div></div>').join('') + '</div>' : '<div class="empty card">No history yet.</div>'),
   { back: '#/team/o/' + encodeURIComponent(t.owner), noVersion: true });
   const status = async (st, msg, note) => { if (!needOnline()) return; try { S.team = await api('teamStatus', { id, status: st, note }); store.set('team', S.team); toast(msg); render(); } catch (e) { toast(e.message, 'bad'); } };
   $('#tgEdit').onclick = async () => { if (await teamItemForm(t)) render(); };
+  if ($('#tgInspect')) $('#tgInspect').onclick = async () => {
+    const bad = t.lastResult === 'Damaged' || t.lastResult === 'Missing';
+    const r = await formModal({ title: 'Inspect ' + t.name, submit: 'Save inspection', intro: esc(teamDesc(t)),
+      values: { status: 'Present', note: bad ? t.lastInspNote : '' },
+      fields: [{ name: 'status', label: 'Result', type: 'select', options: [['Present', 'Good'], ['Damaged', 'Damaged'], ['Missing', 'Missing']] }, { name: 'note', label: 'Note', placeholder: 'What’s wrong, or anything worth recording' }] });
+    if (!r) return;
+    if (r.status !== 'Present' && !r.note && !(await confirmBox('Save without a note about what’s wrong?', 'Save'))) return;
+    enqueue({ kind: 'teamInspect', owner: t.owner, completedAt: new Date().toISOString(), lines: [{ id: t.id, status: r.status, note: r.note || '' }] });
+    toast('Inspection saved.'); render();
+  };
   if ($('#tgRetire')) $('#tgRetire').onclick = async () => {
     const v = await formModal({ title: 'Retire ' + t.name, submit: 'Retire', fields: [{ name: 'note', label: 'Why?', required: true, placeholder: 'e.g. failed inspection, worn out, lost' }] });
     if (v) status('Retired', 'Retired.', v.note);
@@ -1082,4 +1108,41 @@ route(/^team\/item\/([^/]+)$/, async (id) => {
     await loadTeam(true);
     toast('Issued.'); render();
   };
+});
+
+
+/* ---------- Team gear: annual inspection checklist (works offline) ---------- */
+route(/^team\/inspect\/([^/]+)$/, async (owner) => {
+  if (!adminGuard()) return;
+  let d; try { d = await loadTeam(navigator.onLine !== false); } catch (e) { setPage('Team gear', '<div class="err-msg">' + esc(e.message) + '</div>', { back: '#/team' }); return; }
+  const key = 'teaminsp:' + owner;
+  const dr = draft(key);
+  const draw = () => {
+    const stock = d.items.filter(t => t.owner === owner && t.status === 'In stock')
+      .sort((a, b) => (inspThisYear(a) - inspThisYear(b)) || String(a.specialty).localeCompare(String(b.specialty)) || String(a.name).localeCompare(String(b.name)));
+    Object.keys(dr.lines).forEach(k => { if (!stock.some(t => t.id === k)) delete dr.lines[k]; });
+    const names = {}; stock.forEach(t => { names[t.id] = t.name + (t.serial ? ' · SN ' + t.serial : ''); });
+    const marked = stock.filter(t => dr.lines[t.id]).length, doneN = stock.filter(inspThisYear).length;
+    const prev = {}; stock.forEach(t => { if (t.lastResult === 'Damaged' || t.lastResult === 'Missing') prev[t.id] = { status: t.lastResult, note: t.lastInspNote }; });
+    setPage('Inspect ' + owner + ' stock', '<div class="card small"><b>Annual inspection ' + yearNow() + '</b> — ' + doneN + ' of ' + stock.length + ' done so far. Items not done this year are listed first.</div>' +
+      '<div class="row" style="margin-bottom:8px"><div class="grow small muted">Tap = good · ⋯ = damaged / missing</div><button class="btn small" id="allBtn">All good</button></div>' +
+      '<div class="ck">' + stock.map(t => ckRow(t.id, esc(t.name) + ' <span class="muted small">' + esc(t.specialty) + '</span>',
+        esc(teamDesc(t) || 'No details') + (t.location ? ' · ' + esc(t.location) : '') + (inspThisYear(t) ? ' · <b>done ' + ddmmyy(t.lastInspected) + '</b>' : ''), dr.lines[t.id], prev[t.id] || null)).join('') + '</div>' +
+      (stock.length ? '' : '<div class="empty card">Nothing in ' + esc(owner) + ' stock.</div>') +
+      '<div class="submitbar"><div class="inner"><div class="grow progress"><b>' + marked + ' of ' + stock.length + '</b> marked</div><button class="btn primary" id="submitBtn"' + (marked ? '' : ' disabled') + '>Save ' + plural(marked, 'inspection') + '</button></div></div>',
+    { back: '#/team/o/' + encodeURIComponent(owner), keepScroll: true, noVersion: true });
+    wireChecklist(dr, names, () => keepScrollRender(draw), { Present: 'Good' }, prev);
+    $('#allBtn').onclick = () => { stock.forEach(t => { if (!dr.lines[t.id]) dr.lines[t.id] = { status: 'Present', note: '' }; }); saveDrafts(); keepScrollRender(draw); };
+    $('#submitBtn').onclick = () => {
+      const lines = stock.filter(t => dr.lines[t.id]).map(t => ({ id: t.id, status: dr.lines[t.id].status, note: dr.lines[t.id].note || '' }));
+      if (!lines.length) return;
+      enqueue({ kind: 'teamInspect', owner, completedAt: new Date().toISOString(), lines });
+      dropDraft(key);
+      const bad = lines.filter(l => l.status !== 'Present').length;
+      toast('Saved ' + plural(lines.length, 'inspection') + (bad ? ' — ' + plural(bad, 'problem') : '') + '.');
+      location.hash = '#/team/o/' + encodeURIComponent(owner);
+    };
+  };
+  window.scrollTo(0, 0);
+  draw();
 });
