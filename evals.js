@@ -21,7 +21,10 @@ function myEval(formId, year) {
 }
 /** The newest sheet I gave this member for a form this year. */
 function givenEval(memberEmail, formId, year) {
-  return evalsGiven().filter(e => e.memberEmail === memberEmail && e.formId === formId && e.year === year).sort(byStatus)[0] || null;
+  const list = evalsGiven().filter(e => e.memberEmail === memberEmail && e.formId === formId && e.year === year);
+  // A sheet still in progress (waiting / disagreed) comes first, so starting again reopens it instead of making a duplicate.
+  const open = list.filter(e => e.status !== 'Approved').sort((a, b) => String(b.submittedAt).localeCompare(String(a.submittedAt)))[0];
+  return open || list.sort(byStatus)[0] || null;
 }
 
 /** Shows a sent evaluation straight away, before it uploads. */
@@ -135,7 +138,7 @@ route(/^evals$/, (q) => {
 
   const waiting = evalsGiven().filter(e => e.status === 'Pending').sort((a, b) => String(b.submittedAt).localeCompare(String(a.submittedAt)));
   const agreed = evalsGiven().filter(e => e.status === 'Approved' && e.year === y).sort((a, b) => String(b.decidedAt).localeCompare(String(a.decidedAt)));
-  const row = (e, chip) => '<a class="li" href="#/evals/do/' + encodeURIComponent(e.formId) + '?member=' + encodeURIComponent(e.memberEmail) + '"><div class="grow"><div class="t">' + esc(e.member) + ' — ' + esc(e.form) + '</div><div class="s">' +
+  const row = (e, chip) => '<a class="li" href="#/evals/do/' + encodeURIComponent(e.formId) + '?member=' + encodeURIComponent(e.memberEmail) + '&id=' + encodeURIComponent(e.id) + '"><div class="grow"><div class="t">' + esc(e.member) + ' — ' + esc(e.form) + '</div><div class="s">' +
     (e.status === 'Returned' ? '<b>Disagreed:</b> ' + esc(e.leadNote) : e.status === 'Approved' ? 'Agreed ' + ddmmyy(e.decidedAt) : 'Sent ' + fmtDT(e.submittedAt) + (e.pending ? ' · uploads when you have signal' : '')) + '</div></div>' + chip + '<span class="chev">›</span></a>';
   const giveHtml = '<a class="btn primary block" href="#/evals/new">+ Start an evaluation</a>' +
     (back.length ? '<div class="section-title"><span>Disagreed — review and resend</span><span class="chip bad">' + back.length + '</span></div><div class="list">' + back.map(e => row(e, evalChip(e, true))).join('') + '</div>' : '') +
@@ -181,13 +184,16 @@ route(/^evals\/do\/([^/]+)$/, (formId, q) => {
   const member = q && q.member ? evalMembers().find(m => m.email === q.member) : null;
   if (!f || !canEvalForm(f) || !member) { location.replace(isEvaluator() ? '#/evals/new' : '#/evals'); return; }
   const y = thisYear();
-  const prev = givenEval(member.email, formId, y);
+  // A specific sheet (from the Evaluate members list) wins; otherwise the newest one this year.
+  const picked = q && q.id ? evalsGiven().find(e => e.id === q.id && e.formId === formId) : null;
+  const prev = picked || givenEval(member.email, formId, y);
   const existing = prev && prev.status !== 'Approved' ? prev : null;
   if (existing && existing.status === 'Pending' && !(q && q.edit)) {
     setPage(f.title, '<div class="lastfound"><b class="h">Waiting for ' + esc(member.name) + ' to agree</b>Sent ' + fmtDT(existing.submittedAt) + '. ' +
       (existing.pending ? 'It uploads when this phone has signal.' : 'It’s on their home screen in the app.') + '</div>' +
       '<div class="card" style="padding:8px">' + evalSheetHtml(existing, '') + '</div>' +
-      '<div class="btns"><a class="btn" href="#/evals/do/' + encodeURIComponent(formId) + '?member=' + encodeURIComponent(member.email) + '&edit=1">Change and resend</a></div>', { back: '#/evals?tab=give' });
+      '<div class="btns"><a class="btn" href="#/evals/do/' + encodeURIComponent(formId) + '?member=' + encodeURIComponent(member.email) + '&id=' + encodeURIComponent(existing.id) + '&edit=1">Change and resend</a><button class="btn danger" id="evDel">Delete</button></div>', { back: '#/evals?tab=give' });
+    $('#evDel').onclick = () => deleteEval(existing, '#/evals?tab=give');
     return;
   }
   const key = 'eval:' + formId + ':' + member.email;
@@ -206,10 +212,16 @@ route(/^evals\/do\/([^/]+)$/, (formId, q) => {
         '<div class="seg evseg" data-i="' + i + '"><button type="button" data-v="Pass" class="good' + (d.results[i] === 'Pass' ? ' on' : '') + '">Pass</button><button type="button" data-v="Fail" class="bad' + (d.results[i] === 'Fail' ? ' on' : '') + '">Fail</button></div></div>').join('') + '</div>' +
       '<label class="f"><span>Evaluation date</span><input type="date" id="evDate" value="' + esc(d.date) + '" max="' + todayISO() + '"></label>' +
       '<label class="f"><span>Evaluator / candidate comments</span><textarea id="evComments" rows="3">' + esc(d.comments) + '</textarea></label>' +
+      (existing ? '<button class="btn danger block" id="evDel">Delete this evaluation</button>' : (done || d.comments ? '<button class="btn block" id="evDiscard">Discard — don’t send</button>' : '')) +
       '<div class="submitbar"><div class="inner"><div class="grow progress"><b>' + done + ' of ' + f.skills.length + '</b> marked</div><button class="btn primary" id="evSubmit">Send to ' + esc(member.name.split(' ')[0]) + ' to agree</button></div></div>',
     { back: '#/evals/new?member=' + encodeURIComponent(member.email), keepScroll: true });
     $$('.evseg button').forEach(b => b.onclick = () => { const i = +b.parentElement.dataset.i; d.results[i] = d.results[i] === b.dataset.v ? '' : b.dataset.v; saveDrafts(); keepScrollRender(draw); });
     $('#evDate').onchange = e => { d.date = e.target.value; saveDrafts(); };
+    if ($('#evDel')) $('#evDel').onclick = () => deleteEval(existing, '#/evals?tab=give', key);
+    if ($('#evDiscard')) $('#evDiscard').onclick = async () => {
+      if (!(await confirmBox('Discard this ' + esc(f.title) + ' sheet for ' + esc(member.name) + '? Nothing was sent.', 'Discard', true))) return;
+      dropDraft(key); toast('Discarded.'); location.hash = '#/evals?tab=give';
+    };
     $('#evComments').oninput = e => { d.comments = e.target.value; saveDrafts(); };
     $('#evSubmit').onclick = () => {
       const miss = d.results.findIndex(x => !x);
@@ -225,6 +237,21 @@ route(/^evals\/do\/([^/]+)$/, (formId, q) => {
   draw();
 });
 
+/** Delete a sheet sent by mistake (only before the member agrees). A sheet still waiting to upload is just cancelled. */
+async function deleteEval(e, back, draftKey) {
+  if (!e) return;
+  if (!(await confirmBox('Delete the <b>' + esc(e.form) + '</b> evaluation for <b>' + esc(e.member) + '</b>' + (e.date ? ' (' + ddmmyy(e.date) + ')' : '') + '?<br><br>' +
+    'It disappears from their list' + (e.status === 'Returned' ? '' : ' and they won’t be asked to agree') + '. Use this for a sheet sent by mistake or a duplicate.', 'Delete', true))) return;
+  const q = S.queue.findIndex(op => op.kind === 'evaluation' && op.evalId === e.id);
+  const dropLocal = () => { if (S.boot && S.boot.evalsGiven) S.boot.evalsGiven = S.boot.evalsGiven.filter(x => x.id !== e.id); if (S.evalYear) S.evalYear.evals = S.evalYear.evals.filter(x => x.id !== e.id); saveBoot(); if (draftKey) dropDraft(draftKey); };
+  if (q >= 0 && e.pending) { S.queue.splice(q, 1); store.set('queue', S.queue); dropLocal(); toast('Deleted (it hadn’t uploaded yet).'); location.hash = back; return; }
+  if (!needOnline()) return;
+  try { await api('evalDelete', { id: e.id }); } catch (err) { toast(err.message, 'bad'); return; }
+  dropLocal();
+  try { await refreshBoot(false); } catch (x) { /* offline */ }
+  toast('Evaluation deleted.'); location.hash = back;
+}
+
 /* ---------- view / print one sheet ---------- */
 function findEval(id) {
   const pools = [(S.boot && S.boot.myEvals) || [], toAgree(), evalsGiven(), (S.evalYear && S.evalYear.evals) || []];
@@ -236,8 +263,10 @@ route(/^evals\/view\/([^/]+)$/, (id) => {
   if (!e) { setPage('Evaluation', '<div class="empty card">Not found on this phone. Sync and try again.</div>', { back: '#/evals' }); return; }
   const back = S.evalYear && S.evalYear.evals.some(x => x.id === id) && e.memberEmail !== me().email && e.leadEmail !== me().email ? '#/evals/year/' + e.year
     : e.memberEmail === me().email ? '#/evals' : '#/evals?tab=give';
-  setPage(e.form, '<div class="btns noprint" style="margin-bottom:10px"><button class="btn" id="evPrint">Print / Save PDF</button></div><div class="card" style="padding:8px">' + evalSheetHtml(e, '') + '</div>', { back, noVersion: true });
+  const canDel = e.status !== 'Approved' && (e.leadEmail === me().email || isAdmin());
+  setPage(e.form, '<div class="btns noprint" style="margin-bottom:10px"><button class="btn" id="evPrint">Print / Save PDF</button>' + (canDel ? '<button class="btn danger" id="evDel">Delete</button>' : '') + '</div><div class="card" style="padding:8px">' + evalSheetHtml(e, '') + '</div>', { back, noVersion: true });
   $('#evPrint').onclick = async () => printSheets([evalSheetHtml(e, await evalLogo())]);
+  if ($('#evDel')) $('#evDel').onclick = () => deleteEval(e, back);
 });
 
 /* ---------- member: agree ---------- */
