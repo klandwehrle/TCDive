@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.13';
+const APP_BUILD = '1.14';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -157,7 +157,7 @@ function applyLocal(op, replay) {
       gearArrays().forEach(arr => op.lines.forEach(l => {
         const g = arr.find(x => x.GearID === l.refId);
         if (g && (!g.LastChecked || new Date(g.LastChecked) <= new Date(op.completedAt))) {
-          Object.assign(g, { LastStatus: l.status, LastNote: l.note, LastChecked: op.completedAt, LastCheckedBy: me().name });
+          Object.assign(g, { LastStatus: l.status, LastNote: l.note, LastChecked: op.completedAt, LastCheckedBy: me().name, Issued: 'Yes' });
         }
       }));
     }
@@ -512,7 +512,7 @@ route(/^account$/, (q) => {
  * ===================================================================== */
 route(/^$/, () => {
   const u = me();
-  const gear = (S.boot.myGear || []);
+  const gear = (S.boot.myGear || []).filter(g => !notIssuedG(g));
   const probs = gear.filter(g => g.LastStatus === 'Missing' || g.LastStatus === 'Damaged').length;
   const never = gear.filter(g => !g.LastStatus).length;
   const need = gear.filter(g => missingReq(g).length).length;
@@ -562,12 +562,13 @@ async function memberContext(q) {
   return { email: m, name: S.memberView.name, gear: S.memberView.gear, unassigned: S.memberView.unassigned || [], self: false, qs: '?m=' + encodeURIComponent(m) };
 }
 
-function specStats(gear) {
+function specStats(all) {
+  const gear = all.filter(g => !notIssuedG(g));
   const bad = gear.filter(g => g.LastStatus === 'Missing' || g.LastStatus === 'Damaged').length;
   const never = gear.filter(g => !g.LastStatus).length;
   const dates = gear.map(g => g.LastChecked).filter(Boolean).sort();
   const need = gear.filter(g => missingReq(g).length).length;
-  return { bad, never, need, oldest: never ? '' : dates[0], latest: dates[dates.length - 1] };
+  return { bad, never, need, ni: all.length - gear.length, issued: gear.length, oldest: never ? '' : dates[0], latest: dates[dates.length - 1] };
 }
 
 route(/^personal$/, async (q) => {
@@ -577,9 +578,9 @@ route(/^personal$/, async (q) => {
     '<div class="list">' + specs.map(s => {
       const g = ctx.gear.filter(x => x.SpecialtyID === s.SpecialtyID);
       const ss = specStats(g);
-      return '<a class="li" href="#/spec/' + s.SpecialtyID + ctx.qs + '"><div class="grow"><div class="t">' + esc(s.Name) + '</div><div class="s">' + plural(g.length, 'item') +
-        (ss.latest ? ' · last checked ' + fmtDate(ss.latest) : '') + '</div></div>' +
-        (ss.bad ? '<span class="chip bad">' + ss.bad + ' problem' + (ss.bad > 1 ? 's' : '') + '</span>' : ss.need ? '<span class="chip warn">' + ss.need + ' need details</span>' : ss.never ? '<span class="chip">' + ss.never + ' not checked</span>' : g.length ? '<span class="chip good">All good</span>' : '') +
+      return '<a class="li" href="#/spec/' + s.SpecialtyID + ctx.qs + '"><div class="grow"><div class="t">' + esc(s.Name) + '</div><div class="s">' + plural(ss.issued, 'item') +
+        (ss.ni ? ' · ' + ss.ni + ' not issued' : '') + (ss.latest ? ' · last checked ' + fmtDate(ss.latest) : '') + '</div></div>' +
+        (g.length && !ss.issued ? '<span class="chip">Not issued</span>' : ss.bad ? '<span class="chip bad">' + ss.bad + ' problem' + (ss.bad > 1 ? 's' : '') + '</span>' : ss.need ? '<span class="chip warn">' + ss.need + ' need details</span>' : ss.never ? '<span class="chip">' + ss.never + ' not checked</span>' : g.length ? '<span class="chip good">All good</span>' : '') +
         '<span class="chev">›</span></a>';
     }).join('') + (specs.length ? '' : '<div class="empty">No gear categories assigned yet. An admin can assign them in Reports → Inventory completion.</div>') + '</div>' +
     '<p class="small muted">Open a category, then tap an item to record its size, serial number, issue date and owner, and to inspect it.</p>';
@@ -601,7 +602,8 @@ function reqFor(g) {
   const t = g.TypeID && (S.boot.gearTypes || []).find(x => x.TypeID === g.TypeID);
   return normReq(t ? t.Required : '');
 }
-const missingReq = g => reqFor(g).filter(f => !String(g[f] || '').trim());
+const notIssuedG = g => String(g.Issued) === 'No';
+const missingReq = g => notIssuedG(g) ? [] : reqFor(g).filter(f => !String(g[f] || '').trim());
 const needsText = miss => 'Needs: ' + miss.map(f => REQ_LABEL[f]).join(', ');
 
 function gearSub(g) {
@@ -715,7 +717,8 @@ route(/^spec\/([^/]+)$/, async (specId, q) => {
   const d = S.drafts['spec:' + ctx.email + ':' + specId];
   setPage(spec.Name, (ctx.self ? '' : '<div class="ok-msg">' + esc(ctx.name) + '</div>') +
     '<a class="rigcard" style="background:var(--brand-2)" href="#/speccheck/' + specId + ctx.qs + '"><b>✓ Check all ' + esc(spec.Name.toLowerCase()) + '</b><span>' + (d ? 'Check in progress — tap to continue' : 'Go down the list and mark each item good, missing or damaged') + '</span></a>' +
-    '<div class="section-title">Items</div><div class="list">' + gear.map(g =>
+    '<div class="section-title">Items</div><div class="list">' + gear.map(g => notIssuedG(g) ?
+      '<a class="li notissued" href="#/item/' + g.GearID + ctx.qs + '"><div class="grow"><div class="t">' + esc(g.Name) + '</div><div class="s">Not issued to ' + (ctx.self ? 'you' : esc(ctx.name)) + '</div></div><span class="chip">Not issued</span><span class="chev">›</span></a>' :
       '<a class="li" href="#/item/' + g.GearID + ctx.qs + '"><div class="grow"><div class="t">' + esc(g.Name) + '</div>' + (gearSub(g) ? '<div class="s">' + gearSub(g) + '</div>' : '') +
       (missingReq(g).length ? '<div class="warn-tag">⚠ ' + esc(needsText(missingReq(g))) + '</div>' : '') +
       (g.LastChecked ? '<div class="s">Checked ' + fmtDate(g.LastChecked) + (g.LastNote ? ' — ' + esc(g.LastNote) : '') + '</div>' : '') + '</div>' + chip(g.LastStatus, true) + '<span class="chev">›</span></a>'
@@ -741,12 +744,30 @@ route(/^item\/([^/]+)$/, async (gearId, q) => {
   const hasPrev = !!(g.Brand || g.Size || g.Serial || g.IssueDate || g.Owner);
   const req = reqFor(g), miss = missingReq(g);
   const star = f => req.includes(f) ? ' *' : '';
+  const who = ctx.self ? 'you' : ctx.name;
+  const setIssued = (v) => { enqueue({ kind: 'gear', gear: { GearID: g.GearID, MemberEmail: ctx.email, Issued: v } }); toast(v === 'No' ? 'Marked not issued.' : 'Marked issued.'); window.scrollTo(0, 0); render(); };
+  const ask = !g.Issued && !hasPrev && !g.LastStatus && !g.Model && !g.Notes;
+  if (ask || notIssuedG(g)) {
+    setPage(g.Name, (ctx.self ? '' : '<div class="ok-msg">' + esc(ctx.name) + '</div>') +
+      '<div class="card center issuedq"><div class="muted small">' + esc(spec.Name) + '</div><div style="font-size:22px;font-weight:700;margin:2px 0 14px">' + esc(g.Name) + '</div>' +
+      (ask ? '<div style="font-size:17px;margin-bottom:14px">Was ' + (ctx.self ? 'this' : 'a ' + esc(g.Name.toLowerCase())) + ' issued to ' + esc(who) + '?</div>' +
+          '<div class="btns" style="justify-content:center"><button class="btn primary" id="issYes">Yes, ' + (ctx.self ? 'I have it' : 'issued') + '</button><button class="btn" id="issNo">No, not issued</button></div>' +
+          '<div class="help" style="margin-top:10px">Yes opens its details and inspection. Not issued skips it in inventories and doesn’t count against completion.</div>'
+        : '<span class="chip">Not issued</span><div style="margin:12px 0">' + (ctx.self ? 'You said this wasn’t issued to you' : esc(ctx.name) + ' wasn’t issued this') + (g.UpdatedAt ? ' (' + fmtDate(g.UpdatedAt) + ')' : '') + '. It’s skipped in inventories and doesn’t count against completion.</div>' +
+          '<button class="btn primary block" id="issYes">It’s been issued to ' + (ctx.self ? 'me' : esc(ctx.name.split(' ')[0])) + ' now</button>') + '</div>' +
+      '<div class="btns" style="margin-top:14px"><button class="btn" id="renItem">Rename</button><button class="btn danger" id="rmItem">Remove this item</button></div>', { back: '#/spec/' + g.SpecialtyID + ctx.qs });
+    $('#issYes').onclick = () => setIssued('Yes');
+    if ($('#issNo')) $('#issNo').onclick = () => setIssued('No');
+    wireItemActions(g, ctx);
+    return;
+  }
   let pick = '';
   const inspectHtml = '<div class="section-title">Inspect this item</div><div class="card">' +
     '<div class="seg" id="insSeg"><button type="button" data-s="Present" class="good">✓ Good</button><button type="button" data-s="Damaged" class="warn">Damaged</button><button type="button" data-s="Missing" class="bad">Missing</button></div>' +
     '<label class="f" style="margin-top:12px"><span>Note (optional)</span><textarea id="insNote" rows="2" placeholder="e.g. small tear at left wrist seal"></textarea></label>' +
     '<button class="btn primary block" id="insSave" disabled>Save inspection</button><div class="help center">Date and time are stamped automatically.</div></div>';
   const detailsHtml = '<div class="section-title">Details</div><form class="card" id="detForm" novalidate>' +
+    '<div class="f"><span>Issued to ' + esc(who) + '?</span><div class="seg" id="issSeg"><button type="button" class="good on">Yes</button><button type="button" data-no="1">Not issued</button></div></div>' +
     (miss.length ? '<div class="lastfound" style="margin-bottom:12px"><b class="h">Required for this item</b>Please fill in: <b>' + esc(miss.map(f => REQ_LABEL[f]).join(', ')) + '</b>.</div>' :
       hasPrev ? '<div class="ok-msg small" style="margin-bottom:12px">Loaded from the last inventory' + (g.UpdatedAt ? ' (' + fmtDate(g.UpdatedAt) + ')' : '') + '. Only change what’s different.</div>' : '') +
     comboHtml('Brand', g.Brand, 'Brand', 'Start typing a brand', req.includes('Brand')) +
@@ -803,6 +824,20 @@ route(/^item\/([^/]+)$/, async (gearId, q) => {
     toast('Details saved.');
     render();
   };
+  $('#issSeg [data-no]').onclick = async () => {
+    if (!(await confirmBox('Mark <b>' + esc(g.Name) + '</b> as not issued to ' + esc(who) + '? It will be skipped in inventories. Details already entered are kept.', 'Not issued'))) return;
+    setIssued('No');
+  };
+  wireItemActions(g, ctx);
+  if (navigator.onLine && apiConfigured()) {
+    api('itemHistory', { gearId }).then(r => {
+      const h = $('#hist'); if (!h) return;
+      h.innerHTML = r.rows.length ? r.rows.map(x => '<div class="li static"><div class="grow"><div class="t">' + fmtDT(x.at) + '</div><div class="s">' + esc(x.by) + (x.note ? ' — ' + esc(x.note) : '') + '</div></div>' + chip(x.status, true) + '</div>').join('') : '<div class="empty">No inspections yet.</div>';
+    }).catch(() => { const h = $('#hist'); if (h) h.innerHTML = '<div class="empty">Could not load history.</div>'; });
+  }
+});
+
+function wireItemActions(g, ctx) {
   $('#renItem').onclick = async () => {
     const v = await formModal({ title: 'Rename item', values: { Name: g.Name }, fields: [{ name: 'Name', label: 'Item', required: true }] });
     if (!v) return;
@@ -814,13 +849,7 @@ route(/^item\/([^/]+)$/, async (gearId, q) => {
     enqueue({ kind: 'gearRemove', gearId: g.GearID });
     location.hash = '#/spec/' + g.SpecialtyID + ctx.qs;
   };
-  if (navigator.onLine && apiConfigured()) {
-    api('itemHistory', { gearId }).then(r => {
-      const h = $('#hist'); if (!h) return;
-      h.innerHTML = r.rows.length ? r.rows.map(x => '<div class="li static"><div class="grow"><div class="t">' + fmtDT(x.at) + '</div><div class="s">' + esc(x.by) + (x.note ? ' — ' + esc(x.note) : '') + '</div></div>' + chip(x.status, true) + '</div>').join('') : '<div class="empty">No inspections yet.</div>';
-    }).catch(() => { const h = $('#hist'); if (h) h.innerHTML = '<div class="empty">Could not load history.</div>'; });
-  }
-});
+}
 
 /* ---------- reusable checklist rows ---------- */
 function ckRow(ref, name, sub, state, warn, personal) {
@@ -867,7 +896,8 @@ route(/^speccheck\/([^/]+)$/, async (specId, q) => {
   const key = 'spec:' + ctx.email + ':' + specId;
   const d = draft(key);
   const draw = () => {
-    const gear = ctx.gear.filter(g => g.SpecialtyID === specId);
+    const skipped = ctx.gear.filter(g => g.SpecialtyID === specId && notIssuedG(g));
+    const gear = ctx.gear.filter(g => g.SpecialtyID === specId && !notIssuedG(g));
     Object.keys(d.lines).forEach(k => { if (!gear.some(g => g.GearID === k)) delete d.lines[k]; });
     const prob = gear.filter(g => g.LastStatus === 'Missing' || g.LastStatus === 'Damaged');
     const names = {}; gear.forEach(g => { names[g.GearID] = g.Name; });
@@ -876,6 +906,7 @@ route(/^speccheck\/([^/]+)$/, async (specId, q) => {
       (prob.length ? '<div class="lastfound"><b class="h">Last check found</b><ul>' + prob.map(g => '<li><b>' + esc(g.Name) + '</b>: ' + esc(g.LastStatus) + (g.LastNote ? ' — ' + esc(g.LastNote) : '') + ' <span class="muted small">(' + fmtDate(g.LastChecked) + ')</span></li>').join('') + '</ul></div>' : '') +
       '<div class="row" style="margin-bottom:8px"><div class="grow small muted">Tap = good · ⋯ = missing / damaged</div><button class="btn small" id="allBtn">Check all</button></div>' +
       '<div class="ck">' + gear.map(g => ckRow(g.GearID, esc(g.Name), (gearSub(g) || '') + (missingReq(g).length ? '<div class="warn-tag">⚠ ' + esc(needsText(missingReq(g))) + ' — add on the item page</div>' : ''), d.lines[g.GearID], (g.LastStatus === 'Missing' || g.LastStatus === 'Damaged') ? { status: g.LastStatus, note: g.LastNote } : null, true)).join('') + '</div>' +
+      (skipped.length ? '<div class="small muted" style="margin:8px 2px">Not issued (skipped): ' + skipped.map(g => esc(g.Name)).join(', ') + '. Change that on the item’s page.</div>' : '') +
       '<label class="f"><span>Notes for this check (optional)</span><textarea id="ckNotes" rows="2">' + esc(d.notes) + '</textarea></label>' +
       submitBar(done, gear.length, 'Submit'), { back: '#/spec/' + specId + ctx.qs, keepScroll: true });
     const prev = {}; prob.forEach(g => { prev[g.GearID] = { status: g.LastStatus, note: g.LastNote }; });

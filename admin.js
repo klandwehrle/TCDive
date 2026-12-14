@@ -658,25 +658,25 @@ route(/^reports\/personal$/, async () => {
   const specs = Array.from(new Map(rows.map(r => [r.specialtyId, r.specialty])).entries());
   const owners = Array.from(new Set(data.owners.concat(rows.map(r => r.owner).filter(Boolean))));
   const filtered = () => rows.filter(r => (!f.member || r.email === f.member) && (!f.spec || r.specialtyId === f.spec) && (!f.owner || (f.owner === '_none' ? !r.owner : r.owner === f.owner)) &&
-    (!f.status || (f.status === 'problems' ? (r.status === 'Missing' || r.status === 'Damaged') : f.status === 'never' ? !r.status : f.status === 'nodetails' ? (r.missing && r.missing.length) : true)));
+    (!f.status || (f.status === 'notissued' ? r.issued === 'No' : r.issued === 'No' ? false : f.status === 'problems' ? (r.status === 'Missing' || r.status === 'Damaged') : f.status === 'never' ? !r.status : f.status === 'nodetails' ? (r.missing && r.missing.length) : true)));
   const sel = (id, label, opts) => '<label class="f grow"><span>' + label + '</span><select id="' + id + '"><option value="">All</option>' + opts.map(o => '<option value="' + esc(o[0]) + '">' + esc(o[1]) + '</option>').join('') + '</select></label>';
   setPage('Personal gear report', '<div class="card noprint"><div class="row wrap">' + sel('fMember', 'Member', members) + sel('fSpec', 'Category', specs) + '</div><div class="row wrap">' +
-    sel('fOwner', 'Owner', owners.map(o => [o, o]).concat([['_none', '(no owner set)']])) + sel('fStatus', 'Show', [['problems', 'Missing or damaged'], ['never', 'Never inspected'], ['nodetails', 'Missing required details']]) + '</div>' +
+    sel('fOwner', 'Owner', owners.map(o => [o, o]).concat([['_none', '(no owner set)']])) + sel('fStatus', 'Show', [['problems', 'Missing or damaged'], ['never', 'Never inspected'], ['nodetails', 'Missing required details'], ['notissued', 'Not issued']]) + '</div>' +
     '<div class="btns"><button class="btn" id="pCsv">Download CSV</button><button class="btn" id="pPrint">Print / Save PDF</button></div></div><div id="pOut"></div>', { back: '#/reports', noVersion: true });
   const draw = () => {
     const rs = filtered();
     let lastMember = '';
     $('#pOut').innerHTML = '<div class="report"><h2 style="margin:6px 0">' + esc(settings().appName) + ' — Personal gear</h2><div class="small muted">' + plural(rs.length, 'item') + ' · generated ' + fmtDT(new Date().toISOString()) + '</div>' +
       '<div class="tablewrap card" style="padding:6px;margin-top:8px"><table class="t"><tr><th>Member</th><th>Category</th><th>Item</th><th>Brand</th><th>Model</th><th>Size</th><th>Serial #</th><th>Issued</th><th>Owner</th><th>Status</th><th>Inspected</th></tr>' +
-      rs.map(r => { const m = r.member !== lastMember ? esc(r.member) : ''; lastMember = r.member; return '<tr><td><b>' + m + '</b></td><td>' + esc(r.specialty) + '</td><td>' + esc(r.name) + (r.missing && r.missing.length ? '<div class="tiny" style="color:var(--warn)">' + esc(needsText(r.missing)) + '</div>' : '') + '</td><td>' + esc(r.brand) + '</td><td>' + esc(r.model) + '</td><td>' + esc(r.size) + '</td><td>' + esc(r.serial) + '</td><td>' + (r.issueDate ? fmtDate(r.issueDate) : '') + '</td><td>' + esc(r.owner) + '</td><td>' + chip(r.status, true) + (r.note ? '<div class="tiny">' + esc(r.note) + '</div>' : '') + '</td><td>' + (r.checked ? fmtDate(r.checked) : '') + '</td></tr>'; }).join('') +
+      rs.map(r => { const m = r.member !== lastMember ? esc(r.member) : ''; lastMember = r.member; return '<tr><td><b>' + m + '</b></td><td>' + esc(r.specialty) + '</td><td>' + esc(r.name) + (r.missing && r.missing.length ? '<div class="tiny" style="color:var(--warn)">' + esc(needsText(r.missing)) + '</div>' : '') + '</td><td>' + esc(r.brand) + '</td><td>' + esc(r.model) + '</td><td>' + esc(r.size) + '</td><td>' + esc(r.serial) + '</td><td>' + (r.issueDate ? fmtDate(r.issueDate) : '') + '</td><td>' + esc(r.owner) + '</td><td>' + (r.issued === 'No' ? '<span class="chip">Not issued</span>' : chip(r.status, true)) + (r.note ? '<div class="tiny">' + esc(r.note) + '</div>' : '') + '</td><td>' + (r.checked ? fmtDate(r.checked) : '') + '</td></tr>'; }).join('') +
       '</table></div></div>';
   };
   ['fMember', 'fSpec', 'fOwner', 'fStatus'].forEach((id, i) => { $('#' + id).onchange = e => { f[['member', 'spec', 'owner', 'status'][i]] = e.target.value; draw(); }; });
   $('#pPrint').onclick = () => window.print();
   $('#pCsv').onclick = () => {
-    const cols = [['member', 'Member'], ['email', 'Email'], ['specialty', 'Category'], ['name', 'Item'], ['brand', 'Brand'], ['model', 'Model'], ['size', 'Size'], ['serial', 'Serial number'], ['issueDate', 'Issue date'], ['owner', 'Owner'], ['notes', 'Notes'], ['status', 'Last status'], ['note', 'Inspection note'], ['checked', 'Last inspected'], ['checkedBy', 'Inspected by'], ['missingTxt', 'Missing required']];
+    const cols = [['member', 'Member'], ['email', 'Email'], ['specialty', 'Category'], ['name', 'Item'], ['brand', 'Brand'], ['model', 'Model'], ['size', 'Size'], ['serial', 'Serial number'], ['issueDate', 'Issue date'], ['owner', 'Owner'], ['issuedTxt', 'Issued'], ['notes', 'Notes'], ['status', 'Last status'], ['note', 'Inspection note'], ['checked', 'Last inspected'], ['checkedBy', 'Inspected by'], ['missingTxt', 'Missing required']];
     const q = v => '"' + String(v === undefined || v === null ? '' : v).replace(/"/g, '""') + '"';
-    rows.forEach(r => { r.missingTxt = (r.missing || []).map(f => REQ_LABEL[f]).join('; '); });
+    rows.forEach(r => { r.missingTxt = (r.missing || []).map(f => REQ_LABEL[f]).join('; '); r.issuedTxt = r.issued === 'No' ? 'Not issued' : r.issued === 'Yes' ? 'Yes' : ''; });
     const csv = [cols.map(c => q(c[1])).join(',')].concat(filtered().map(r => cols.map(c => q(c[0] === 'checked' && r.checked ? new Date(r.checked).toLocaleString() : r[c[0]])).join(','))).join('\r\n');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob(['﻿' + csv], { type: 'text/csv' }));
