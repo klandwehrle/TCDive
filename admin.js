@@ -344,7 +344,7 @@ route(/^admin\/gearlist$/, () => {
     '<div data-sort-table="Specialties">' + specs.map(s => {
       const ts = types.filter(t => t.SpecialtyID === s.SpecialtyID);
       return '<div class="specblock"><div class="section-title"><span>' + esc(s.Name) + '</span><span>' + orderBtns('Specialties', s.SpecialtyID) + ' <button class="btn small" data-editspec="' + s.SpecialtyID + '">Edit</button></span></div><div class="list" data-sort-table="GearTypes">' +
-        ts.map(t => '<div class="li static"><button class="linkbtn grow" style="text-align:left;color:inherit" data-type="' + t.TypeID + '"><div class="t">' + esc(t.Name) + '</div><div class="s" style="font-weight:400">' + (normReq(t.Required).length ? 'Required: ' + esc(normReq(t.Required).map(f => REQ_LABEL[f]).join(', ')) : 'Nothing required') + (Number(t.ServiceMonths) ? ' · service every ' + plural(Number(t.ServiceMonths), 'month') : '') + '</div></button>' + orderBtns('GearTypes', t.TypeID) + '</div>').join('') +
+        ts.map(t => '<div class="li static"><button class="linkbtn grow" style="text-align:left;color:inherit" data-type="' + t.TypeID + '"><div class="t">' + esc(t.Name) + '</div><div class="s" style="font-weight:400">' + (normReq(t.Required).length ? 'Required: ' + esc(normReq(t.Required).map(f => REQ_LABEL[f]).join(', ')) : 'Nothing required') + (Number(t.ServiceMonths) ? ' · service every ' + plural(Number(t.ServiceMonths), 'month') : '') + (t.Parts ? ' · parts: ' + esc(t.Parts) : '') + '</div></button>' + orderBtns('GearTypes', t.TypeID) + '</div>').join('') +
         '<div class="li static"><button class="btn small" data-addtype="' + s.SpecialtyID + '">+ Item</button><button class="btn small" data-bulktype="' + s.SpecialtyID + '">Bulk add</button>' + (ts.length > 1 ? '<button class="btn small" data-merge="' + s.SpecialtyID + '">Combine items</button>' : '') + '</div></div></div>';
     }).join('') + '</div><button class="btn block" id="addSpec" style="margin-top:12px">+ Add a gear category</button>' +
     '<a class="btn primary block" href="#/admin/gearmatch" style="margin-top:8px">Match everyone’s gear to this list</a>', { back: '#/admin' });
@@ -371,7 +371,7 @@ route(/^admin\/gearlist$/, () => {
     const picked = ts.filter((t, i) => r['c' + i]);
     if (!picked.length) { toast('Tick at least one item.', 'bad'); return; }
     if (!(await confirmBox('Combine <b>' + picked.map(t => esc(t.Name)).join(' + ') + '</b> into <b>' + esc(r.name) + '</b>?<br><br>' +
-      'Each member ends up with one ' + esc(r.name) + '. If someone has details on more than one (e.g. a 1st stage and an octo serial), the most complete one is kept and the others’ brand, serial and dates are copied into its notes. Inventory history is kept.', 'Combine'))) return;
+      (picked.length > 1 ? 'Each member ends up with one ' + esc(r.name) + ' with a section for each part (' + picked.map(t => esc(t.Name)).join(', ') + '), each keeping its own brand, model and serial number.' : 'Every member’s ' + esc(picked[0].Name) + ' is renamed.') + ' Inventory history is kept.', 'Combine'))) return;
     if (!needOnline()) return;
     try {
       const x = await api('gearTypeMerge', { typeIds: picked.map(t => t.TypeID), name: r.name, serviceMonths: r.months });
@@ -382,13 +382,14 @@ route(/^admin\/gearlist$/, () => {
   onClick('[data-bulktype]', (e, b) => bulkPrompt('Add items', 'One item per line. Each starts with only Brand required — tap an item afterward to change that.', 'GearTypes', 'SpecialtyID', b.dataset.bulktype));
   onClick('[data-type]', async (e, b) => {
     const t = types.find(x => x.TypeID === b.dataset.type);
-    const r = await formModal({ title: t.Name, values: Object.assign({ Name: t.Name, ServiceMonths: t.ServiceMonths || '' }, reqValues(t.Required)),
+    const r = await formModal({ title: t.Name, values: Object.assign({ Name: t.Name, ServiceMonths: t.ServiceMonths || '', Parts: t.Parts || '' }, reqValues(t.Required)),
       intro: 'Renaming only changes the name for members who get it from now on (use Combine items to rename everyone’s). Required details apply to every member’s ' + esc(t.Name) + ' right away.',
-      fields: [{ name: 'Name', label: 'Name', required: true }].concat(reqCheckboxes(), [{ name: 'ServiceMonths', label: 'Needs service every (months)', type: 'number', placeholder: 'blank = no service tracking', help: 'e.g. 24 for regs serviced every 2 years. Shows on the servicing page.' }]),
+      fields: [{ name: 'Name', label: 'Name', required: true }].concat(reqCheckboxes(), [{ name: 'ServiceMonths', label: 'Needs service every (months)', type: 'number', placeholder: 'blank = no service tracking', help: 'e.g. 24 for regs serviced every 2 years. Shows on the servicing page.' },
+        { name: 'Parts', label: 'Parts (optional)', placeholder: 'e.g. 1st Stage, OCTO', help: 'Comma separated. Each part gets its own brand, model and serial number.' }]),
       actions: [{ label: 'Remove from list', value: 'remove', danger: true }] });
     if (!r) return;
     if (r._action === 'remove') { if (await removeRec('GearTypes', t.TypeID, t.Name)) render(); return; }
-    if (await saveRec('GearTypes', { TypeID: t.TypeID, Name: r.Name, Required: reqFromForm(r), ServiceMonths: r.ServiceMonths })) render();
+    if (await saveRec('GearTypes', { TypeID: t.TypeID, Name: r.Name, Required: reqFromForm(r), ServiceMonths: r.ServiceMonths, Parts: r.Parts.split(',').map(x => x.trim()).filter(Boolean).join(', ') })) render();
   });
 });
 
@@ -1000,30 +1001,56 @@ function groupBySpec(list, specOf) {
 async function teamItemForm(t, owner) {
   const d = await loadTeam();
   const typeOpts = [['', '— choose —']].concat(d.types.map(x => [x.typeId, x.specialty + ' – ' + x.name]));
-  let picked = { Brand: '', Model: '' };
-  const typeName = form => { const x = d.types.find(y => y.typeId === form.elements.typeId.value); return x ? x.name : ''; };
+  let picked = { Brand: '', Model: '', parts: null };
+  const typeOf = form => d.types.find(y => y.typeId === form.elements.typeId.value);
+  const typeName = form => { const x = typeOf(form); return x ? x.name : ''; };
+  const curParts = form => { const x = typeOf(form); return x ? readParts(partNames(x.typeId), t && t.typeId === x.typeId ? t.parts : []) : []; };
+  const drawBM = form => {
+    const parts = curParts(form);
+    const keep = {}; $$('#tgBM input', form).forEach(i => { keep[i.name] = i.value; });
+    $('#tgBM', form).innerHTML = parts.length
+      ? (t && !partsFilled(readParts(parts.map(p => p.name), t.parts)) && (t.brand || t.serial) ? '<div class="lastfound" style="margin-bottom:10px"><b class="h">Recorded before parts were set up</b>' + esc(teamDesc(t)) + ' — enter it under the right part.</div>' : '') +
+        parts.map((p, i) => '<div class="partblock"><div class="parthead">' + esc(p.name) + '</div>' + comboHtml('Brand_' + i, keep['Brand_' + i] !== undefined ? keep['Brand_' + i] : p.brand, 'Brand', 'Start typing a brand') +
+          comboHtml('Model_' + i, keep['Model_' + i] !== undefined ? keep['Model_' + i] : p.model, 'Model', 'Pick a brand first') +
+          '<label class="f"><span>Serial number</span><input name="Serial_' + i + '" type="text" autocomplete="off" value="' + esc(keep['Serial_' + i] !== undefined ? keep['Serial_' + i] : p.serial) + '"></label></div>').join('')
+      : comboHtml('Brand', keep.Brand !== undefined ? keep.Brand : (t ? t.brand : ''), 'Brand', 'Start typing a brand') + comboHtml('Model', keep.Model !== undefined ? keep.Model : (t ? t.model : ''), 'Model', 'Pick a brand first') +
+        '<label class="f"><span>Serial number</span><input name="Serial" type="text" autocomplete="off" value="' + esc(keep.Serial !== undefined ? keep.Serial : (t ? t.serial : '')) + '"></label>';
+    if (parts.length) parts.forEach((p, i) => wireBrandItem(form, () => [p.name, typeName(form)], 'Brand_' + i, 'Model_' + i));
+    else wireBrandItem(form, () => typeName(form));
+  };
   const v = await formModal({ title: t ? 'Edit ' + t.name : 'Add to Team gear', submit: 'Save',
-    values: t ? { typeId: t.typeId, owner: t.owner, size: t.size, serial: t.serial, received: t.received, location: t.location, notes: t.notes } : { owner, received: todayISO() },
+    values: t ? { typeId: t.typeId, owner: t.owner, size: t.size, received: t.received, location: t.location, notes: t.notes } : { owner, received: todayISO() },
     fields: [{ name: 'typeId', label: 'Item', type: 'select', options: typeOpts, required: true }, { name: 'owner', label: 'Owned by', type: 'select', options: d.owners.map(o => [o, o]) },
-      { type: 'html', html: comboHtml('Brand', t ? t.brand : '', 'Brand', 'Start typing a brand') + comboHtml('Model', t ? t.model : '', 'Model', 'Pick a brand first') },
-      { name: 'size', label: 'Size' }, { name: 'serial', label: 'Serial number' },
+      { type: 'html', html: '<div id="tgBM"></div>' },
+      { name: 'size', label: 'Size' },
       { name: 'received', label: 'Received', type: 'date' }, { name: 'location', label: 'Where it’s kept', placeholder: 'e.g. Station 1 gear room, bin 3' }, { name: 'notes', label: 'Notes', type: 'textarea', rows: 2 }],
     onOpen: form => {
-      const w = wireBrandItem(form, () => typeName(form));
-      form.elements.typeId.addEventListener('change', w.gearChanged);
+      drawBM(form);
+      form.elements.typeId.addEventListener('change', () => drawBM(form));
       const orig = form.onsubmit;
       form.onsubmit = async e => {
         e.preventDefault();
         if (!form.elements.typeId.value) { toast('Pick the item.', 'bad'); return; }
-        const bm = await checkBrandItem(form, typeName(form), []); // existing brand/model spelling wins; new ones are confirmed first
-        if (!bm) return;
-        picked = bm;
+        const parts = curParts(form);
+        if (parts.length) {
+          const out = [];
+          for (let i = 0; i < parts.length; i++) {
+            const bm = await checkBrandItem(form, [parts[i].name, typeName(form)], [], 'Brand_' + i, 'Model_' + i, parts[i].name);
+            if (!bm) return;
+            out.push({ name: parts[i].name, brand: bm.Brand, model: bm.Model, serial: form.elements['Serial_' + i].value.trim() });
+          }
+          picked = { Brand: '', Model: '', Serial: '', parts: out };
+        } else {
+          const bm = await checkBrandItem(form, typeName(form), []); // existing brand/model spelling wins; new ones are confirmed first
+          if (!bm) return;
+          picked = { Brand: bm.Brand, Model: bm.Model, Serial: form.elements.Serial.value.trim(), parts: null };
+        }
         orig.call(form, e);
       };
     } });
   if (!v || !needOnline()) return null;
   try {
-    S.team = await api('teamSave', { item: { id: t ? t.id : '', typeId: v.typeId, owner: v.owner, brand: picked.Brand, model: picked.Model, size: v.size, serial: v.serial, received: v.received, location: v.location, notes: v.notes } });
+    S.team = await api('teamSave', { item: { id: t ? t.id : '', typeId: v.typeId, owner: v.owner, brand: picked.Brand, model: picked.Model, serial: picked.Serial, parts: picked.parts, size: v.size, received: v.received, location: v.location, notes: v.notes } });
     store.set('team', S.team); toast('Saved.');
     refreshBoot(false).catch(() => {}); // picks up any new brand / model for everyone's lists
     return S.team;
@@ -1079,7 +1106,7 @@ route(/^team\/item\/([^/]+)$/, async (id) => {
   const row = (l, v) => v ? '<dt>' + l + '</dt><dd>' + esc(v) + '</dd>' : '';
   setPage(t.name, '<div class="card"><div class="muted small">' + esc(t.specialty) + ' · ' + esc(t.owner) + '</div><div style="font-size:20px;font-weight:700">' + esc(t.name) + '</div>' +
     '<span class="chip' + (t.status === 'In stock' ? ' good' : t.status === 'Retired' ? '' : ' warn') + '">' + esc(t.status === 'Issued' ? 'Issued to ' + t.issuedToName : t.status) + '</span>' +
-    '<dl class="kv" style="margin-top:10px">' + row('Brand', t.brand) + row('Model', t.model) + row('Size', t.size) + row('Serial', t.serial) + row('Received', t.received && fmtDate(t.received)) + row('Kept at', t.location) + row('Notes', t.notes) + '</dl></div>' +
+    '<dl class="kv" style="margin-top:10px">' + ((t.parts || []).length && partsFilled(t.parts) ? t.parts.map(p => row(p.name, partsLine(p) || '—')).join('') : row('Brand', t.brand) + row('Model', t.model) + row('Serial', t.serial)) + row('Size', t.size) + row('Received', t.received && fmtDate(t.received)) + row('Kept at', t.location) + row('Notes', t.notes) + '</dl></div>' +
     (svcMonthsFor(t.typeId) && t.status !== 'Retired' ? svcBoxHtml({ last: t.lastService, by: t.serviceBy, note: t.serviceNote }, svcMonthsFor(t.typeId)) : '') +
     (t.status === 'In stock' ? '<div class="section-title">Annual inspection</div><div class="card"><div class="row"><div class="grow">' +
       (t.lastInspected ? 'Last inspected ' + fmtDate(t.lastInspected) + (t.lastInspBy ? ' by ' + esc(t.lastInspBy) : '') + (t.pendingInsp ? ' <span class="muted small">(uploads when online)</span>' : '') : 'Never inspected') +

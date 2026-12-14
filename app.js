@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.17.1';
+const APP_BUILD = '1.18';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -124,7 +124,8 @@ function applyLocal(op, replay) {
   if (!S.boot) return;
   if (op.kind === 'gear') {
     const g = op.gear;
-    if (g.Brand) {
+    if (g.Parts) { try { JSON.parse(g.Parts).forEach(p => { if (p.brand) addToCatalog(p.brand, p.model, p.name); }); } catch (e) { /* */ } }
+    if (g.Brand && !g.Parts) {
       const gearName = g.Name || (gearArrays().map(arr => arr.find(x => x.GearID === g.GearID)).find(Boolean) || {}).Name;
       addToCatalog(g.Brand, g.Model, gearName);
     }
@@ -613,10 +614,32 @@ function reqFor(g) {
   return normReq(t ? t.Required : '');
 }
 const notIssuedG = g => String(g.Issued) === 'No';
-const missingReq = g => notIssuedG(g) ? [] : reqFor(g).filter(f => !String(g[f] || '').trim());
+/* ---------- parts of a combined item (e.g. Regs = 1st Stage + OCTO) ---------- */
+const partNames = typeId => { const t = ((S.boot && S.boot.gearTypes) || []).find(x => x.TypeID === typeId); return t ? String(t.Parts || '').split(/\s*,\s*/).filter(Boolean) : []; };
+function readParts(names, v) {
+  let a = []; if (Array.isArray(v)) a = v; else { try { a = JSON.parse(v || '[]'); } catch (e) { a = []; } }
+  return names.map(n => { const p = (Array.isArray(a) ? a : []).find(x => x && lcs(x.name) === lcs(n)) || {}; return { name: n, brand: p.brand || '', model: p.model || '', serial: p.serial || '' }; });
+}
+const gearParts = g => readParts(partNames(g.TypeID), g.Parts);
+const partsFilled = parts => parts.some(p => p.brand || p.model || p.serial);
+function partsSummary(parts) {
+  const brands = []; parts.forEach(p => { if (p.brand && !brands.map(lcs).includes(lcs(p.brand))) brands.push(p.brand); });
+  const lab = k => parts.filter(p => p[k]).map(p => p.name + ' ' + p[k]).join(' / ');
+  return { Brand: brands.join(' / '), Model: lab('model'), Serial: lab('serial') };
+}
+const partsLine = p => [p.brand, p.model, p.serial && 'SN ' + p.serial].filter(Boolean).join(' ');
+const missingReq = g => {
+  if (notIssuedG(g)) return [];
+  const parts = gearParts(g);
+  if (!parts.length) return reqFor(g).filter(f => !String(g[f] || '').trim());
+  const key = { Brand: 'brand', Model: 'model', Serial: 'serial' };
+  return reqFor(g).filter(f => key[f] ? parts.some(p => !p[key[f]]) : !String(g[f] || '').trim());
+};
 const needsText = miss => 'Needs: ' + miss.map(f => REQ_LABEL[f]).join(', ');
 
 function gearSub(g) {
+  const parts = gearParts(g);
+  if (parts.length && partsFilled(parts)) return [parts.filter(p => partsLine(p)).map(p => p.name + ': ' + partsLine(p)).join(' · '), g.Owner, g.IssueDate && 'Issued ' + fmtDate(g.IssueDate)].filter(Boolean).map(esc).join(' · ');
   return [[g.Brand, g.Model].filter(Boolean).join(' '), g.Size && 'Size ' + g.Size, g.Serial && 'SN ' + g.Serial, g.Owner, g.IssueDate && 'Issued ' + fmtDate(g.IssueDate)].filter(Boolean).map(esc).join(' · ');
 }
 
@@ -631,7 +654,8 @@ function brandList() {
 /** Items for a brand, limited to this kind of gear (items an admin listed without a gear type show for every kind). */
 function itemList(brand, gearName) {
   const b = lcs(brand); if (!b) return [];
-  const rows = catalog().filter(c => lcs(c.brand) === b && c.item && (!c.gearType || lcs(c.gearType) === lcs(gearName)));
+  const names = (Array.isArray(gearName) ? gearName : [gearName]).map(lcs);
+  const rows = catalog().filter(c => lcs(c.brand) === b && c.item && (!c.gearType || names.includes(lcs(c.gearType))));
   return Array.from(new Set(rows.map(c => c.item))).sort((a, b2) => a.localeCompare(b2));
 }
 function addToCatalog(brand, item, gearType) {
@@ -690,9 +714,9 @@ function wireCombo(input, opts) {
 }
 
 /** Wires Brand → Item fields inside a form. Item only offers the chosen brand's items. */
-function wireBrandItem(form, gearNameOrFn) {
+function wireBrandItem(form, gearNameOrFn, bName, mName) {
   const gn = () => typeof gearNameOrFn === 'function' ? gearNameOrFn() : gearNameOrFn;
-  const bIn = form.elements.Brand, mIn = form.elements.Model;
+  const bIn = form.elements[bName || 'Brand'], mIn = form.elements[mName || 'Model'];
   const sync = () => {
     const has = !!bIn.value.trim();
     mIn.disabled = !has;
@@ -707,13 +731,13 @@ function wireBrandItem(form, gearNameOrFn) {
 }
 
 /** Before saving: brand is required; anything typed that isn't in the list yet is confirmed so typos don't become new brands. */
-async function checkBrandItem(form, gearName, required) {
+async function checkBrandItem(form, gearName, required, bName, mName, label) {
   required = required || ['Brand'];
-  const bIn = form.elements.Brand, mIn = form.elements.Model;
+  const bIn = form.elements[bName || 'Brand'], mIn = form.elements[mName || 'Model'];
   const brand = bIn.value.trim(), item = mIn.value.trim();
-  if (!brand && required.includes('Brand')) { toast('Brand is required for this item.', 'bad'); bIn.focus(); return null; }
+  if (!brand && required.includes('Brand')) { toast((label ? label + ' brand' : 'Brand') + ' is required for this item.', 'bad'); bIn.focus(); return null; }
   if (!brand) return { Brand: '', Model: '' };
-  if (!item && required.includes('Model')) { toast('Item is required for this item.', 'bad'); mIn.focus(); return null; }
+  if (!item && required.includes('Model')) { toast((label ? label + ' model' : 'Item') + ' is required for this item.', 'bad'); mIn.focus(); return null; }
   const knownB = brandList().find(b => lcs(b) === lcs(brand));
   if (!knownB && bIn.dataset.confirmed !== lcs(brand) && !(await confirmBox('“' + esc(brand) + '” isn’t in the brand list yet. Add it as a new brand?', 'Add brand'))) return null;
   const knownI = itemList(brand, gearName).find(i => lcs(i) === lcs(item));
@@ -755,6 +779,7 @@ route(/^item\/([^/]+)$/, async (gearId, q) => {
   if (g.Owner && !owners.includes(g.Owner)) ownerOpts.push([g.Owner, g.Owner]);
   const hasPrev = !!(g.Brand || g.Size || g.Serial || g.IssueDate || g.Owner);
   const req = reqFor(g), miss = missingReq(g);
+  const parts = gearParts(g);
   const star = f => req.includes(f) ? ' *' : '';
   const who = ctx.self ? 'you' : ctx.name;
   const setIssued = (v) => { enqueue({ kind: 'gear', gear: { GearID: g.GearID, MemberEmail: ctx.email, Issued: v } }); toast(v === 'No' ? 'Marked not issued.' : 'Marked issued.'); window.scrollTo(0, 0); render(); };
@@ -782,11 +807,14 @@ route(/^item\/([^/]+)$/, async (gearId, q) => {
     '<div class="f"><span>Issued to ' + esc(who) + '?</span><div class="seg" id="issSeg"><button type="button" class="good on">Yes</button><button type="button" data-no="1">Not issued</button></div></div>' +
     (miss.length ? '<div class="lastfound" style="margin-bottom:12px"><b class="h">Required for this item</b>Please fill in: <b>' + esc(miss.map(f => REQ_LABEL[f]).join(', ')) + '</b>.</div>' :
       hasPrev ? '<div class="ok-msg small" style="margin-bottom:12px">Loaded from the last inventory' + (g.UpdatedAt ? ' (' + fmtDate(g.UpdatedAt) + ')' : '') + '. Only change what’s different.</div>' : '') +
-    comboHtml('Brand', g.Brand, 'Brand', 'Start typing a brand', req.includes('Brand')) +
-    comboHtml('Model', g.Model, 'Item', 'Pick a brand first', req.includes('Model')) +
+    (parts.length ? (!partsFilled(parts) && (g.Brand || g.Serial || g.Model) ? '<div class="lastfound" style="margin-bottom:10px"><b class="h">Recorded before parts were set up</b>' + esc([g.Brand, g.Model, g.Serial && 'SN ' + g.Serial].filter(Boolean).join(' · ')) + ' — enter it under the right part below.</div>' : '') +
+        parts.map((p, i) => '<div class="partblock"><div class="parthead">' + esc(p.name) + '</div>' +
+          comboHtml('Brand_' + i, p.brand, 'Brand', 'Start typing a brand', req.includes('Brand')) + comboHtml('Model_' + i, p.model, 'Model', 'Pick a brand first', req.includes('Model')) +
+          '<label class="f"><span>Serial number' + star('Serial') + '</span><input name="Serial_' + i + '" type="text" autocomplete="off" value="' + esc(p.serial) + '"></label></div>').join('')
+      : comboHtml('Brand', g.Brand, 'Brand', 'Start typing a brand', req.includes('Brand')) + comboHtml('Model', g.Model, 'Item', 'Pick a brand first', req.includes('Model'))) +
     '<div class="row"><label class="f grow"><span>Size' + star('Size') + '</span><input name="Size" type="text" value="' + esc(g.Size) + '"></label>' +
     '<label class="f grow"><span>Owner' + star('Owner') + '</span><select name="Owner">' + ownerOpts.map(o => '<option value="' + esc(o[0]) + '"' + (o[0] === (g.Owner || '') ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select></label></div>' +
-    '<label class="f"><span>Serial number' + star('Serial') + '</span><input name="Serial" type="text" autocomplete="off" value="' + esc(g.Serial) + '"></label>' +
+    (parts.length ? '' : '<label class="f"><span>Serial number' + star('Serial') + '</span><input name="Serial" type="text" autocomplete="off" value="' + esc(g.Serial) + '"></label>') +
     '<label class="f"><span>Issue date' + star('IssueDate') + '</span><input name="IssueDate" type="date" value="' + esc(g.IssueDate) + '"></label>' +
     '<label class="f"><span>Notes</span><textarea name="Notes" rows="2">' + esc(g.Notes) + '</textarea></label>' +
     (req.length ? '<div class="help" style="margin:-4px 0 10px">* required for this item</div>' : '') +
@@ -810,7 +838,8 @@ route(/^item\/([^/]+)$/, async (gearId, q) => {
     '<button class="btn danger block" id="rmItem">Remove this item</button>', { back: '#/spec/' + g.SpecialtyID + ctx.qs });
 
   const form = $('#detForm');
-  wireBrandItem(form, g.Name);
+  if (parts.length) parts.forEach((p, i) => wireBrandItem(form, [p.name, g.Name], 'Brand_' + i, 'Model_' + i));
+  else wireBrandItem(form, g.Name);
   const paint = () => { $$('#insSeg button').forEach(b => b.classList.toggle('on', b.dataset.s === pick)); $('#insSave').disabled = !pick; };
   $$('#insSeg button').forEach(b => b.onclick = () => {
     pick = b.dataset.s; paint();
@@ -828,7 +857,25 @@ route(/^item\/([^/]+)$/, async (gearId, q) => {
   };
   form.onsubmit = async e => {
     e.preventDefault();
-    const v = { Size: form.elements.Size.value.trim(), Owner: form.elements.Owner.value, Serial: form.elements.Serial.value.trim(), IssueDate: form.elements.IssueDate.value, Notes: form.elements.Notes.value.trim() };
+    const v = { Size: form.elements.Size.value.trim(), Owner: form.elements.Owner.value, IssueDate: form.elements.IssueDate.value, Notes: form.elements.Notes.value.trim() };
+    if (!parts.length) v.Serial = form.elements.Serial.value.trim();
+    if (parts.length) {
+      const out = [];
+      for (let i = 0; i < parts.length; i++) {
+        const serial = form.elements['Serial_' + i].value.trim();
+        if (req.includes('Serial') && !serial) { toast(parts[i].name + ' serial number is required for this item.', 'bad'); form.elements['Serial_' + i].focus(); return; }
+        const bm = await checkBrandItem(form, [parts[i].name, g.Name], req, 'Brand_' + i, 'Model_' + i, parts[i].name);
+        if (!bm) return;
+        out.push({ name: parts[i].name, brand: bm.Brand, model: bm.Model, serial });
+      }
+      const empty2 = ['Size', 'IssueDate', 'Owner'].filter(f => req.includes(f) && !v[f]);
+      if (empty2.length) { toast(REQ_LABEL[empty2[0]] + ' is required for this item.', 'bad'); form.elements[empty2[0]].focus(); return; }
+      Object.assign(v, partsSummary(out), { Parts: JSON.stringify(out) });
+      enqueue({ kind: 'gear', gear: Object.assign({ GearID: g.GearID, MemberEmail: ctx.email }, v) });
+      toast('Details saved.');
+      render();
+      return;
+    }
     const empty = ['Size', 'Serial', 'IssueDate', 'Owner'].filter(f => req.includes(f) && !v[f]);
     if (empty.length) {
       toast(REQ_LABEL[empty[0]] + ' is required for this item.', 'bad');
@@ -894,7 +941,7 @@ async function svcLogModal(title, items, after) {
   try { const r = await api('gearService', { items, date: v.date, by: v.by, note: v.note }); toast('Service logged for ' + plural(r.serviced, 'item') + '.'); if (after) await after(); }
   catch (e) { toast(e.message, 'bad'); }
 }
-const gearHasDetails = g => !notIssuedG(g) && ['Brand', 'Model', 'Serial', 'Size'].some(f => String(g[f] || '').trim());
+const gearHasDetails = g => !notIssuedG(g) && (['Brand', 'Model', 'Serial', 'Size'].some(f => String(g[f] || '').trim()) || partsFilled(gearParts(g)));
 async function afterGearChange(ctx) {
   if (ctx.self) { try { await refreshBoot(false); } catch (e) { /* offline */ } }
   else S.memberView = null;
