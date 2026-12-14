@@ -772,7 +772,7 @@ route(/^reports\/completion$/, async () => {
       ms.map(m => '<tr><th class="cg-name"><a href="#/personal?m=' + encodeURIComponent(m.email) + '">' + esc(m.name) + '</a>' + (m.pending ? '<div class="tiny muted" style="font-weight:400">not signed up yet</div>' : '') + (m.allComplete ? ' <span class="chip good">All done</span>' : '') + '</th>' + specs.map(sp => cellHtml(m, sp)).join('') + '</tr>').join('') +
       '</tbody></table></div>' + (ms.length ? '' : '<div class="empty card">No members yet.</div>') +
       '<p class="small muted noprint">Tap a cell to open that member’s gear or to assign / unassign the category.</p>' +
-      '<div class="btns noprint" style="margin-top:6px"><button class="btn primary" id="cgEmail"' + (some ? '' : ' disabled') + '>✉️ Email completed inventories (PDF)</button><button class="btn" id="cgPrint">Print this table</button></div>',
+      '<div class="btns noprint" style="margin-top:6px"><button class="btn primary" id="cgEmail"' + (ms.length ? '' : ' disabled') + '>✉️ Email inventories (PDF)</button><button class="btn" id="cgPrint">Print this table</button></div>',
       { back: '#/reports', noVersion: true });
     $('#cgSince').onchange = e => { since = e.target.value; store.set('completionSince', since); load(); };
     $('#cgPrint').onclick = () => window.print();
@@ -810,15 +810,15 @@ function blockersHtml(list, since) {
 }
 
 async function emailModal(ms, since) {
-  const cand = ms.filter(m => m.completeCount > 0);
+  const cand = ms.filter(m => m.assigned > 0);
   const list = '<div class="section-title" style="margin:6px 0">Members</div><div class="list" style="max-height:38vh;overflow:auto">' + cand.map(m =>
     '<label class="li static" style="cursor:pointer"><input type="checkbox" class="emSel" value="' + esc(m.email) + '"' + (m.allComplete ? ' checked' : '') + ' style="width:22px;height:22px">' +
-    '<div class="grow"><div class="t">' + esc(m.name) + '</div><div class="s">' + (m.allComplete ? 'All ' + m.assigned + ' categories complete' : m.completeCount + ' of ' + m.assigned + ' complete — only completed categories are included') + '</div></div></label>').join('') + '</div>' +
+    '<div class="grow"><div class="t">' + esc(m.name) + '</div><div class="s">' + (m.allComplete ? 'All ' + m.assigned + ' categories complete' : m.completeCount + ' of ' + m.assigned + ' categories complete — what’s left is highlighted') + '</div></div></label>').join('') + '</div>' +
     '<div class="row" style="margin:6px 0 12px"><button type="button" class="linkbtn" id="emAll">Select all</button><button type="button" class="linkbtn" id="emDone">Only fully complete</button></div>';
   let picked = [];
   const r = await formModal({
-    title: 'Email completed inventories', submit: 'Send email',
-    intro: 'Makes a PDF record for each selected member — “' + esc(settings().appName) + ' — Completed dd/mm/yy”, their name, then each completed gear category with its items and details — and emails it.',
+    title: 'Email inventories (PDF)', submit: 'Send email',
+    intro: 'Makes a PDF for each selected member with every assigned gear category and item. Items that are <b style="color:#8a1010">missing</b>, <b style="color:#8a4b00">damaged</b>, or <b style="color:#6b5a00">not inventoried</b> since ' + esc(ddmmyy(since)) + ' are highlighted in color, with a legend at the bottom.',
     values: { to: me().email, mode: 'each' },
     fields: [{ type: 'html', html: list },
       { name: 'mode', label: 'PDF files', type: 'select', options: [['each', 'One PDF per member (recommended)'], ['combined', 'One combined PDF, a page per member']] },
