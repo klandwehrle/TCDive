@@ -176,7 +176,7 @@ route(/^evals\/new$/, (q) => {
     const e = givenEval(member.email, f.id, y);
     return '<a class="li" href="#/evals/do/' + encodeURIComponent(f.id) + '?member=' + encodeURIComponent(member.email) + '"><div class="grow"><div class="t">' + esc(f.title) + '</div><div class="s">' + plural(f.skills.length, 'skill') +
       (e && e.status === 'Approved' ? ' · agreed ' + ddmmyy(e.decidedAt) + ' (tap to evaluate again)' : '') + '</div></div>' + evalChip(e, true) + '<span class="chev">›</span></a>';
-  }).join('') + '</div><a class="btn block" href="#/evals/new">Pick a different member</a>', { back: '#/evals/new' });
+  }).join('') + '</div><a class="btn block" href="#/evals/new">Pick a different member</a>', { back: '#/evals?tab=give' });
 });
 
 route(/^evals\/do\/([^/]+)$/, (formId, q) => {
@@ -230,7 +230,7 @@ route(/^evals\/do\/([^/]+)$/, (formId, q) => {
       enqueue({ kind: 'evaluation', evalId: existing ? existing.id : uid('EV'), formId, memberEmail: member.email, date: d.date, results: d.results.slice(), comments: d.comments.trim(), appUrl: appBase() });
       dropDraft(key);
       toast('Sent to ' + member.name + ' to agree.');
-      location.hash = '#/evals?tab=give';
+      location.hash = '#/evals/new?member=' + encodeURIComponent(member.email); // back to this member's sheets for the next one
     };
   };
   window.scrollTo(0, 0);
