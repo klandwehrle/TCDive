@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.18.4';
+const APP_BUILD = '1.18.5';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -953,13 +953,14 @@ async function replaceFlow(g, ctx) {
   const has = gearHasDetails(g);
   const desc = [g.Brand, g.Model, g.Size && 'size ' + g.Size, g.Serial && 'serial ' + g.Serial].filter(Boolean).join(', ');
   const fields = [];
-  if (has) fields.push({ name: 'oldTo', label: 'What happened to the old one?', type: 'select', options: [['', '— choose —'], ['stock', 'Returned to Team gear stock'], ['keep', (ctx.self ? 'I’m' : ctx.name.split(' ')[0] + ' is') + ' keeping it (listed as “' + g.Name + ' (old)”)']], required: true },
-    { name: 'owner', label: 'If returned: whose stock?', type: 'select', options: owners.map(o => [o, o]), help: 'Defaults to the owner on the old item.' },
+  if (has) fields.push({ name: 'oldTo', label: 'What happened to the ' + g.Name.toLowerCase() + ' being replaced?', type: 'select', options: [['', '— choose —'], ['stock', 'Returned to Team gear stock'], ['keep', (ctx.self ? 'I’m' : ctx.name.split(' ')[0] + ' is') + ' keeping the one being replaced too']], required: true,
+      help: 'If kept, the one being replaced is listed as “' + g.Name + ' (old)” and still needs inventorying until it’s returned. The new one is listed as “' + g.Name + '”.' },
+    { name: 'owner', label: 'If returned: whose stock?', type: 'select', options: owners.map(o => [o, o]), help: 'Defaults to the owner on the one being replaced.' },
     { name: 'note', label: 'Condition / reason (optional)', placeholder: 'e.g. torn seal, worn out, wrong size' });
   if (isAdmin()) fields.push({ name: 'source', label: 'The new one', type: 'select', options: [['type', 'Type in its details'], ['stock', 'Pick it from Team gear stock']] });
-  fields.push({ name: 'issueDate', label: 'Date issued', type: 'date' });
+  fields.push({ name: 'issueDate', label: 'Date the new one was issued', type: 'date' });
   const v = await formModal({ title: 'New ' + g.Name.toLowerCase() + ' issued', submit: 'Continue',
-    intro: has ? 'Current: <b>' + esc(desc || g.Name) + '</b>. It will be saved in the gear history.' : 'Records that a new ' + esc(g.Name.toLowerCase()) + ' was issued.',
+    intro: has ? 'Being replaced: <b>' + esc(desc || g.Name) + '</b>. Its details are saved in the gear history, and you’ll enter the new one’s details next.' : 'Records that a new ' + esc(g.Name.toLowerCase()) + ' was issued.',
     values: { owner: owners.includes(g.Owner) ? g.Owner : owners[0], source: 'type', issueDate: todayISO() }, fields });
   if (!v) return;
   if (has && !v.oldTo) { toast('Say what happened to the old one.', 'bad'); return; }

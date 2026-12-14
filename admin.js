@@ -1148,7 +1148,8 @@ route(/^team\/item\/([^/]+)$/, async (id) => {
       if (e.code !== 'HAS_CURRENT') { toast(e.message, 'bad'); return; }
       const name = (ms.find(m => m.email === v.email) || {}).name || 'They';
       const w = await formModal({ title: 'Their current ' + t.name.toLowerCase(), submit: 'Issue', intro: esc(e.message),
-        values: { owner: t.owner }, fields: [{ name: 'oldTo', label: 'What happens to it?', type: 'select', required: true, options: [['', '— choose —'], ['stock', 'Returned to Team gear stock'], ['keep', name.split(' ')[0] + ' keeps it (listed as “' + t.name + ' (old)”)']] },
+        values: { owner: t.owner }, fields: [{ name: 'oldTo', label: 'What happens to the one being replaced?', type: 'select', required: true, options: [['', '— choose —'], ['stock', 'Returned to Team gear stock'], ['keep', name.split(' ')[0] + ' keeps the one being replaced too']],
+            help: 'If kept, the one being replaced is listed as “' + t.name + ' (old)” until it’s returned. The new one is listed as “' + t.name + '”.' },
           { name: 'owner', label: 'If returned: whose stock?', type: 'select', options: S.team.owners.map(o => [o, o]) }, { name: 'note', label: 'Condition / reason (optional)' }] });
       if (!w || !w.oldTo) return;
       try { await send(w); } catch (e2) { toast(e2.message, 'bad'); return; }
