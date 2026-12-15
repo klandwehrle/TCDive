@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.21';
+const APP_BUILD = '1.22';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -148,6 +148,7 @@ function applyLocal(op, replay) {
     const problems = op.lines.filter(l => l.status !== 'Present').map(l => ({ kind: l.kind, refId: l.refId, name: l.name, compartment: l.compartment, status: l.status, note: l.note }));
     const rec = { id: op.clientId, at: op.completedAt, by: me().name, notes: op.notes, problems, pending: true };
     S.boot.lastChecks = S.boot.lastChecks || { bag: {}, rig: {} };
+    S.boot.lastChecks.boat = S.boot.lastChecks.boat || {};
     if (op.type === 'Bag') {
       const prev = S.boot.lastChecks.bag[op.bagId];
       if (!prev || new Date(prev.at) <= new Date(op.completedAt)) S.boot.lastChecks.bag[op.bagId] = rec;
@@ -157,6 +158,9 @@ function applyLocal(op, replay) {
           if (rope) { rope.Status = 'Damaged - Review'; rope.DamageNotes = r.damageDesc + ' (found ' + fmtDate(op.completedAt) + ' by ' + me().name + ')'; }
         }
       });
+    } else if (op.type === 'Boat') {
+      const prev = S.boot.lastChecks.boat[op.vehicleId];
+      if (!prev || new Date(prev.at) <= new Date(op.completedAt)) S.boot.lastChecks.boat[op.vehicleId] = rec;
     } else if (op.type === 'Full Rig') {
       const prev = S.boot.lastChecks.rig[op.vehicleId];
       if (!prev || new Date(prev.at) <= new Date(op.completedAt)) S.boot.lastChecks.rig[op.vehicleId] = rec;
@@ -327,6 +331,7 @@ function chip(status, personal) {
   if (status === 'Good') return '<span class="chip good">Good</span>';
   if (status === 'Missing') return '<span class="chip bad">Missing</span>';
   if (status === 'Damaged') return '<span class="chip warn">Damaged</span>';
+  if (status === 'Needs attention') return '<span class="chip warn">Needs attention</span>';
   if (status === 'Deficient') return '<span class="chip bad">Deficient</span>';
   if (status === 'Damaged - Review') return '<span class="chip warn">Damaged – Review</span>';
   return '<span class="chip">' + esc(status || 'Not checked') + '</span>';
@@ -1092,6 +1097,11 @@ route(/^speccheck\/([^/]+)$/, async (specId, q) => {
  *  Group gear: agencies → vehicles → bags
  * ===================================================================== */
 const vehBags = vid => st().bags.filter(b => b.VehicleID === vid);
+const isBoat = v => !!v && v.Kind === 'Boat';
+const lastBoat = id => ((S.boot.lastChecks || {}).boat || {})[id];
+const boatInfo = v => [v.BoatType && v.BoatType + ' boat', [v.Brand, v.Model].filter(Boolean).join(' '),
+  v.BoatType === 'Power' && [v.MotorBrand, v.MotorSize].filter(Boolean).join(' ') && 'motor ' + [v.MotorBrand, v.MotorSize].filter(Boolean).join(' '),
+  v.BoatType === 'Power' && v.Battery && (v.Battery === 'Yes' ? 'battery' : 'no battery')].filter(Boolean).join(' · ');
 const vehComps = vid => st().compartments.filter(c => c.VehicleID === vid);
 
 /* ---------- compartment photos: only references are in the app; each photo is fetched when tapped (never stored) ---------- */
@@ -1151,14 +1161,20 @@ route(/^group$/, () => {
 route(/^agency\/([^/]+)$/, (id) => {
   const a = st().agencies.find(x => x.AgencyID === id);
   if (!a) { location.hash = '#/group'; return; }
-  const vs = st().vehicles.filter(v => v.AgencyID === id);
-  setPage(a.Name, '<div class="list">' + vs.map(v => {
+  const all = st().vehicles.filter(v => v.AgencyID === id);
+  const vs = all.filter(v => !isBoat(v)), boats = all.filter(isBoat);
+  const boatList = boats.length ? '<div class="section-title">Boats</div><div class="list">' + boats.map(v => {
+    const lb = lastBoat(v.VehicleID), dr = S.drafts['boat:' + v.VehicleID];
+    return '<a class="li" href="#/boat/' + v.VehicleID + '"><div class="grow"><div class="t">🚤 ' + esc(v.Name) + '</div><div class="s">' + esc(boatInfo(v)) + '</div><div class="s">' +
+      (dr ? '<b>Check in progress</b>' : lb ? 'Checked ' + fmtDT(lb.at) + ' · ' + esc(lb.by) : 'Never checked') + '</div></div>' + (lb && lb.problems.length ? '<span class="chip bad">' + plural(lb.problems.length, 'problem') + '</span>' : '') + '<span class="chev">›</span></a>';
+  }).join('') + '</div>' : '';
+  setPage(a.Name, (boats.length && vs.length ? '<div class="section-title">Vehicles</div>' : '') + (vs.length || !boats.length ? '<div class="list">' : '<div class="list" hidden>') + vs.map(v => {
     const bags = vehBags(v.VehicleID);
     const def = bags.filter(b => bagStatus(b.BagID).s === 'Deficient').length;
     const rig = S.boot.lastChecks.rig[v.VehicleID];
     return '<a class="li" href="#/vehicle/' + v.VehicleID + '"><div class="grow"><div class="t">' + esc(v.Name) + '</div><div class="s">' + plural(bags.length, 'bag') +
       (rig ? ' · rig checked ' + fmtDate(rig.at) : '') + '</div></div>' + (def ? '<span class="chip bad">' + def + ' deficient</span>' : '') + '<span class="chev">›</span></a>';
-  }).join('') + (vs.length ? '' : '<div class="empty">No vehicles yet.</div>') + '</div>', { back: st().agencies.length > 1 ? '#/group' : '#/', refreshable: true });
+  }).join('') + (vs.length ? '' : '<div class="empty">No vehicles yet.</div>') + '</div>' + boatList, { back: st().agencies.length > 1 ? '#/group' : '#/', refreshable: true });
 });
 
 /* ---------- vehicle → compartments → bags. A bag only counts once its contents were checked. ---------- */
@@ -1189,6 +1205,7 @@ const compHref = (vid, cid) => '#/comp/' + vid + '/' + (cid || NONE_COMP);
 route(/^vehicle\/([^/]+)$/, (id) => {
   const v = st().vehicles.find(x => x.VehicleID === id);
   if (!v) { location.hash = '#/group'; return; }
+  if (isBoat(v)) { location.replace('#/boat/' + id); return; }
   const draw = () => {
     const m = rigModel(id), d = m.d, last = m.last;
     const done = m.all.filter(r => r.done).length;
@@ -1264,6 +1281,80 @@ route(/^comp\/([^/]+)\/([^/]+)$/, (vid, cid) => {
       if (!r) return;
       x.lines[ref] = { status: 'Missing', note: r.note || '' }; saveDrafts(); keepScrollRender(draw);
     });
+  };
+  window.scrollTo(0, 0);
+  draw();
+});
+
+
+/* ---------- boat check: inflation (every boat); fuel, oil and battery (power boats); then the equipment stored in the boat ---------- */
+function boatChecks(v) {
+  const c = [{ id: 'inflation', name: 'Inflation', q: 'Inflation', opts: [['OK', 'Good', 'good'], ['Low', 'Low — needs air', 'warn'], ['Damaged', 'Damaged / leaking', 'bad']] }];
+  if (v.BoatType === 'Power') {
+    c.push({ id: 'fuel', name: 'Fuel', q: 'Fuel', opts: [['OK', 'Full / enough', 'good'], ['Low', 'Needs fuel', 'warn']] });
+    c.push({ id: 'oil', name: 'Oil', q: 'Oil', opts: [['OK', 'OK', 'good'], ['Low', 'Needs oil', 'warn']] });
+    if (v.Battery === 'Yes') c.push({ id: 'battery', name: 'Battery', q: 'Battery', opts: [['OK', 'Charged', 'good'], ['Low', 'Needs charge', 'warn']] });
+  }
+  return c;
+}
+route(/^boat\/([^/]+)$/, (id) => {
+  const v = st().vehicles.find(x => x.VehicleID === id);
+  if (!v) { location.hash = '#/group'; return; }
+  const key = 'boat:' + id;
+  const d = draft(key); d.checks = d.checks || {};
+  const draw = () => {
+    const checks = boatChecks(v);
+    const equip = st().large.filter(l => l.VehicleID === id);
+    const last = lastBoat(id);
+    const lastMap = {}; (last ? last.problems : []).forEach(p => { lastMap[(p.kind === 'Check' ? 'C:' : 'L:') + p.refId] = p; });
+    const names = {}; equip.forEach(l => { names['L:' + l.EquipID] = l.Name; });
+    const chkDone = c => { const x = d.checks[c.id]; return x && x.v && (x.v !== 'Damaged' || (x.note || '').trim()); };
+    const done = checks.filter(chkDone).length + equip.filter(l => d.lines['L:' + l.EquipID]).length;
+    const total = checks.length + equip.length;
+    setPage(v.Name, '<div class="small muted" style="margin:-4px 2px 10px">' + esc(boatInfo(v)) + (last ? ' · last checked ' + fmtDT(last.at) + ' by ' + esc(last.by) : ' · never checked') + '</div>' +
+      (last && last.problems.length ? '<div class="lastfound"><b class="h">Last check found</b><ul>' + last.problems.map(p => '<li><b>' + esc(p.name) + '</b>: ' + esc(p.status) + (p.note ? ' — ' + esc(p.note) : '') + '</li>').join('') + '</ul><div class="small muted" style="margin-top:4px">Nothing is pre-filled — check each item again.</div></div>' : '') +
+      '<div class="section-title">' + (v.BoatType === 'Power' ? 'Boat &amp; motor' : 'Boat') + '</div><div class="ck">' + checks.map(c => {
+        const x = d.checks[c.id] || {}, lp = lastMap['C:' + c.id];
+        return '<div class="rope" id="chk-' + c.id + '"><div class="ck-name">' + esc(c.q) + '</div>' + (lp ? '<div class="warn-tag">⚠ Last check: ' + esc(lp.status) + (lp.note ? ' — ' + esc(lp.note) : '') + '</div>' : '') +
+          '<div class="q"><div class="seg" data-bchk="' + c.id + '">' + c.opts.map(o => '<button type="button" data-v="' + o[0] + '" class="' + o[2] + (x.v === o[0] ? ' on' : '') + '">' + esc(o[1]) + '</button>').join('') + '</div></div>' +
+          (x.v && x.v !== 'OK' ? '<label class="f q"><span>' + (x.v === 'Damaged' ? 'Describe the damage *' : 'Note (optional)') + '</span><input type="text" data-bnote="' + c.id + '" value="' + esc(x.note || '') + '"></label>' : '') + '</div>';
+      }).join('') + '</div>' +
+      '<div class="section-title">Equipment in the boat</div>' +
+      (equip.length ? '<div class="row" style="margin-bottom:8px"><div class="grow small muted">Tap = present · ⋯ = missing / damaged</div><button class="btn small" id="allBtn">Check all</button></div><div class="ck">' +
+        equip.map(l => ckRow('L:' + l.EquipID, esc(l.Name) + (Number(l.Qty) > 1 ? ' <span class="qty">× ' + esc(l.Qty) + '</span>' : ''), l.Notes ? esc(l.Notes) : '', d.lines['L:' + l.EquipID], lastMap['L:' + l.EquipID])).join('') + '</div>'
+        : '<div class="empty card">No equipment listed for this boat yet. An admin or Equipment lead adds it.</div>') +
+      '<label class="f"><span>Notes for this check (optional)</span><textarea id="ckNotes" rows="2">' + esc(d.notes) + '</textarea></label>' +
+      submitBar(done, total, 'Submit'), { back: '#/agency/' + v.AgencyID, keepScroll: true });
+    wireChecklist(d, names, () => keepScrollRender(draw), null, lastMap);
+    $$('[data-bchk] button').forEach(b => b.onclick = () => {
+      const cid = b.parentElement.dataset.bchk, x = d.checks[cid] || (d.checks[cid] = {});
+      x.v = x.v === b.dataset.v ? '' : b.dataset.v; if (x.v === 'OK' || !x.v) x.note = '';
+      saveDrafts(); keepScrollRender(draw);
+      if (x.v === 'Damaged') { const n = $('[data-bnote="' + cid + '"]'); if (n) n.focus(); }
+    });
+    $$('[data-bnote]').forEach(el => el.oninput = () => { d.checks[el.dataset.bnote].note = el.value; saveDrafts(); const pr = $('.submitbar .progress b'); if (pr) pr.textContent = (checks.filter(chkDone).length + equip.filter(l => d.lines['L:' + l.EquipID]).length) + ' of ' + total; });
+    $('#ckNotes').oninput = e => { d.notes = e.target.value; saveDrafts(); };
+    const ab = $('#allBtn'); if (ab) ab.onclick = () => { equip.forEach(l => { if (!d.lines['L:' + l.EquipID]) d.lines['L:' + l.EquipID] = { status: 'Present', note: '' }; }); saveDrafts(); keepScrollRender(draw); };
+    $('#submitBtn').onclick = () => {
+      const missC = checks.filter(c => !chkDone(c)), missE = equip.filter(l => !d.lines['L:' + l.EquipID]);
+      if (missC.length || missE.length) {
+        const c0 = missC[0];
+        toast(c0 && d.checks[c0.id] && d.checks[c0.id].v === 'Damaged' ? 'Describe the damage for ' + c0.name.toLowerCase() + '.' : (missC.length ? missC.map(c => c.name).join(', ') + (missE.length ? ' and ' : '') : '') + (missE.length ? plural(missE.length, 'item') : '') + ' not checked yet.', 'bad');
+        const el = c0 ? $('#chk-' + c0.id) : $('#row-' + CSS.escape('L:' + missE[0].EquipID));
+        if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); }
+        return;
+      }
+      const lines = checks.map(c => {
+        const x = d.checks[c.id], label = (c.opts.find(o => o[0] === x.v) || [])[1] || '';
+        return { kind: 'Check', refId: c.id, name: c.name, expected: '', compartment: '', status: x.v === 'OK' ? 'Present' : x.v === 'Damaged' ? 'Damaged' : 'Needs attention',
+          note: x.v === 'OK' ? '' : [x.v === 'Damaged' ? '' : label, (x.note || '').trim()].filter(Boolean).join(' — ') };
+      }).concat(equip.map(l => ({ kind: 'Large', refId: l.EquipID, name: l.Name, expected: l.Qty, compartment: '', status: d.lines['L:' + l.EquipID].status, note: d.lines['L:' + l.EquipID].note })));
+      enqueue({ kind: 'inventory', type: 'Boat', vehicleId: id, completedAt: new Date().toISOString(), notes: d.notes, lines });
+      dropDraft(key);
+      const n = lines.filter(l => l.status !== 'Present').length;
+      toast(n ? 'Saved. ' + plural(n, 'problem') + ' — alert email will be sent.' : 'Saved — boat good, everything present.');
+      location.hash = '#/agency/' + v.AgencyID;
+    };
   };
   window.scrollTo(0, 0);
   draw();

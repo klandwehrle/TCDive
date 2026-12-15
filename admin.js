@@ -60,7 +60,7 @@ function gearGuard() {
 const agencyOpts = () => st().agencies.map(a => [a.AgencyID, a.Name]);
 const vehicleOpts = () => st().vehicles.map(v => {
   const a = st().agencies.find(x => x.AgencyID === v.AgencyID);
-  return [v.VehicleID, v.Name + (a && st().agencies.length > 1 ? ' (' + a.Name + ')' : '')];
+  return [v.VehicleID, (isBoat(v) ? '🚤 ' : '') + v.Name + (a && st().agencies.length > 1 ? ' (' + a.Name + ')' : '')];
 });
 const compOpts = vid => [['', '— no compartment —']].concat(vehComps(vid).map(c => [c.CompartmentID, c.Name]));
 
@@ -249,14 +249,22 @@ route(/^admin\/agency\/([^/]+)$/, async (id) => {
   if (!gearGuard()) return;
   const a = st().agencies.find(x => x.AgencyID === id);
   if (!a) { location.hash = '#/admin'; return; }
-  const vs = st().vehicles.filter(v => v.AgencyID === id);
+  const all = st().vehicles.filter(v => v.AgencyID === id);
+  const vs = all.filter(v => !isBoat(v)), boats = all.filter(isBoat);
   setPage(a.Name, (isAdmin() ? '<div class="btns" style="margin-bottom:12px"><button class="btn" id="renAg">Rename</button><button class="btn danger" id="rmAg">Remove agency</button></div>' : '') +
     '<div class="section-title">Vehicles &amp; storage locations <button class="btn small" id="addVeh">+ Vehicle</button></div><div class="list" data-sort-table="Vehicles">' +
     vs.map(v => '<div class="li static"><a class="grow" style="text-decoration:none;color:inherit" href="#/admin/vehicle/' + v.VehicleID + '"><div class="t">' + esc(v.Name) + '</div><div class="s">' + plural(vehBags(v.VehicleID).length, 'bag') + ' · ' + plural(vehComps(v.VehicleID).length, 'compartment') + '</div></a>' + orderBtns('Vehicles', v.VehicleID) + '</div>').join('') +
     (vs.length ? '' : '<div class="empty">No vehicles yet. A dive locker or trailer can be added as a “vehicle” too.</div>') + '</div>' +
+    '<div class="section-title">Boats <button class="btn small" id="addBoat">+ Boat</button></div><div class="list" data-sort-table="Vehicles">' +
+    boats.map(v => '<div class="li static"><a class="grow" style="text-decoration:none;color:inherit" href="#/admin/boat/' + v.VehicleID + '"><div class="t">🚤 ' + esc(v.Name) + '</div><div class="s">' + esc(boatInfo(v)) + ' · ' + plural(st().large.filter(l => l.VehicleID === v.VehicleID).length, 'equipment item') + '</div></a>' + orderBtns('Vehicles', v.VehicleID) + '</div>').join('') +
+    (boats.length ? '' : '<div class="empty">No boats yet.</div>') + '</div>' +
     (isAdmin() ? '<div class="card small" id="alertWho">Checking who gets alert emails…</div>' : ''), { back: '#/admin' });
   if ($('#renAg')) $('#renAg').onclick = async () => { const v = await formModal({ title: 'Rename agency', values: a, fields: [{ name: 'Name', label: 'Name', required: true }] }); if (v && await saveRec('Agencies', { AgencyID: id, Name: v.Name })) render(); };
   if ($('#rmAg')) $('#rmAg').onclick = async () => { if (await removeRec('Agencies', id, a.Name)) location.hash = '#/admin'; };
+  $('#addBoat').onclick = async () => {
+    const r = await boatForm(null, id);
+    if (r) { const rec = await saveRec('Vehicles', Object.assign({ Kind: 'Boat' }, r), 'Boat added.'); if (rec) location.hash = '#/admin/boat/' + rec.VehicleID; }
+  };
   $('#addVeh').onclick = async () => {
     const v = await formModal({ title: 'Add vehicle', submit: 'Add', fields: [{ name: 'Name', label: 'Vehicle or location name', required: true, placeholder: 'e.g. Dive 31, Dive trailer, Dive locker' }, { name: 'Notes', label: 'Notes', type: 'textarea', rows: 2 }] });
     if (v) { const r = await saveRec('Vehicles', Object.assign({ AgencyID: id }, v), 'Vehicle added.'); if (r) location.hash = '#/admin/vehicle/' + r.VehicleID; }
@@ -274,6 +282,7 @@ route(/^admin\/vehicle\/([^/]+)$/, (id) => {
   if (!gearGuard()) return;
   const v = st().vehicles.find(x => x.VehicleID === id);
   if (!v) { location.hash = '#/admin'; return; }
+  if (isBoat(v)) { location.replace('#/admin/boat/' + id); return; }
   const comps = vehComps(id), bags = vehBags(id), large = st().large.filter(l => l.VehicleID === id);
   const compName = cid => (comps.find(c => c.CompartmentID === cid) || {}).Name || '<i>no compartment</i>';
   setPage(v.Name, '<div class="btns" style="margin-bottom:12px"><button class="btn" id="editVeh">Edit / move</button><a class="btn" href="#/admin/labels?scope=vehicle&id=' + id + '">Print labels</a><button class="btn danger" id="rmVeh">Remove</button></div>' +
@@ -691,6 +700,7 @@ route(/^reports\/attention$/, async () => {
   setPage('Needs attention', '<div class="btns noprint" style="margin-bottom:6px"><button class="btn" onclick="window.print()">Print / Save PDF</button></div>' +
     sec('Damaged ropes — review', r.ropes.length, '<div class="list">' + r.ropes.map(x => '<a class="li" href="#/admin/bag/' + x.bagId + '"><div class="grow"><div class="t">🪢 ' + esc(x.name) + '</div><div class="s">' + esc(x.bag) + '</div><div class="damage-note">' + esc(x.notes) + '</div></div><span class="chev">›</span></a>').join('') + '</div>') +
     sec('Deficient bags', r.bags.length, r.bags.map(x => '<div class="card"><b>' + esc(x.name) + '</b> <span class="muted small">' + esc(x.vehicle) + ' · ' + fmtDT(x.at) + ' · ' + esc(x.by) + '</span>' + probList(x.problems) + '</div>').join('')) +
+    sec('Boat checks with problems', (r.boats || []).length, (r.boats || []).map(x => '<div class="card"><b>🚤 ' + esc(x.name) + '</b> <span class="muted small">' + fmtDT(x.at) + ' · ' + esc(x.by) + '</span>' + probList(x.problems) + '</div>').join('')) +
     sec('Full rig checks with problems', r.rigs.length, r.rigs.map(x => '<div class="card"><b>' + esc(x.name) + '</b> <span class="muted small">' + fmtDT(x.at) + ' · ' + esc(x.by) + '</span>' + probList(x.problems, true) + '</div>').join('')) +
     sec('Scuba cylinders failed or overdue', (r.cylinders || []).length, '<div class="list">' + (r.cylinders || []).map(c => '<a class="li" href="#/cyl/' + encodeURIComponent(c.id) + '"><div class="grow"><div class="t">🫧 ' + (c.tankNo ? '#' + esc(c.tankNo) + ' · ' : '') + 'SN ' + esc(c.serial) + '</div><div class="s">' +
       [c.type, c.owner].filter(Boolean).map(esc).join(' · ') + '</div><div class="s" style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">' + dueChip(c.hydroDue, c.hydroResult, 'Hydro') + dueChip(c.visualDue, c.visualResult, 'Visual') + '</div></div><span class="chev">›</span></a>').join('') + '</div>') +
@@ -724,7 +734,7 @@ function reportHtml(rep) {
     '<div class="small muted">Generated ' + fmtDT(rep.generated) + '</div>' +
     '<div class="stats" style="margin-top:10px"><div class="stat"><b>' + s.good + '</b><span>bags good</span></div><div class="stat"><b style="color:var(--bad)">' + s.deficient + '</b><span>deficient</span></div><div class="stat"><b>' + s.never + '</b><span>never checked</span></div><div class="stat"><b' + (s.ropesFlagged ? ' style="color:var(--warn)"' : '') + '>' + s.ropesFlagged + '</b><span>of ' + s.ropes + ' ropes flagged</span></div></div>' +
     rep.vehicles.map(v => '<h2>' + esc(v.name) + '</h2>' +
-      (v.rig ? '<div class="card"><b>Latest full rig check:</b> ' + (v.rig.never ? 'none yet' : fmtDT(v.rig.at) + ' by ' + esc(v.rig.by) + (v.rig.problems.length ? probList(v.rig.problems, true) : ' — <span style="color:var(--good)">all present</span>')) + '</div>' : '') +
+      (v.rig ? '<div class="card"><b>Latest ' + (v.kind === 'Boat' ? 'boat' : 'full rig') + ' check:</b> ' + (v.rig.never ? 'none yet' : fmtDT(v.rig.at) + ' by ' + esc(v.rig.by) + (v.rig.problems.length ? probList(v.rig.problems, true) : ' — <span style="color:var(--good)">all present</span>')) + '</div>' : '') +
       v.bags.map(b => '<div class="card"><div class="row"><div class="grow"><b>' + esc(b.name) + '</b> <span class="muted small">' + esc(b.compartment) + ' · ' + plural(b.itemCount, 'item') + '</span></div>' + chip(b.status) + '</div>' +
         '<div class="small muted">' + (b.at ? 'Last inventory ' + fmtDT(b.at) + ' by ' + esc(b.by) : 'Never inventoried') + '</div>' +
         (b.problems.length ? probList(b.problems) : '') + (b.notes ? '<div class="small" style="margin-top:4px"><b>Notes:</b> ' + esc(b.notes) + '</div>' : '') +
@@ -788,14 +798,14 @@ route(/^reports\/history$/, async () => {
   const draw = () => {
     const rows = r.rows.filter(x => !type || x.type === type);
     setPage('Inventory history', '<div class="seg" id="hType" style="margin-bottom:10px"><button data-t="">All</button><button data-t="Bag">Bags</button><button data-t="Full Rig">Rig</button><button data-t="Personal">Personal</button></div><div class="list">' +
-      rows.map(x => '<button class="li" data-inv="' + x.id + '"><div class="grow"><div class="t">' + esc(x.target) + '</div><div class="s">' + esc(x.type === 'Full Rig' ? 'Full rig check' : x.type) + ' · ' + fmtDT(x.at) + ' · ' + esc(x.by) + '</div>' + (x.alert ? '<div class="s">Alert: ' + esc(x.alert) + '</div>' : '') + '</div>' + (x.problems ? '<span class="chip bad">' + plural(x.problems, 'problem') + '</span>' : '<span class="chip good">OK</span>') + '</button>').join('') +
+      rows.map(x => '<button class="li" data-inv="' + x.id + '"><div class="grow"><div class="t">' + esc(x.target) + '</div><div class="s">' + esc(x.type === 'Full Rig' ? 'Full rig check' : x.type === 'Boat' ? 'Boat check' : x.type) + ' · ' + fmtDT(x.at) + ' · ' + esc(x.by) + '</div>' + (x.alert ? '<div class="s">Alert: ' + esc(x.alert) + '</div>' : '') + '</div>' + (x.problems ? '<span class="chip bad">' + plural(x.problems, 'problem') + '</span>' : '<span class="chip good">OK</span>') + '</button>').join('') +
       (rows.length ? '' : '<div class="empty">No inventories yet.</div>') + '</div>', { back: '#/reports', keepScroll: true });
     $$('#hType button').forEach(b => { b.classList.toggle('on', b.dataset.t === type); b.onclick = () => { type = b.dataset.t; draw(); }; });
     onClick('[data-inv]', async (e, b) => {
       try {
         const d = await api('inventoryDetail', { id: b.dataset.inv });
         const inv = d.inventory;
-        await formModal({ title: inv.Target, submit: '', intro: esc(inv.Type === 'Full Rig' ? 'Full rig check' : inv.Type) + ' · ' + fmtDT(inv.CompletedAt) + ' · ' + esc(inv.InspectorName) + (inv.Notes ? '<br><b>Notes:</b> ' + esc(inv.Notes) : ''),
+        await formModal({ title: inv.Target, submit: '', intro: esc(inv.Type === 'Full Rig' ? 'Full rig check' : inv.Type === 'Boat' ? 'Boat check' : inv.Type) + ' · ' + fmtDT(inv.CompletedAt) + ' · ' + esc(inv.InspectorName) + (inv.Notes ? '<br><b>Notes:</b> ' + esc(inv.Notes) : ''),
           fields: [{ type: 'html', html: '<div class="list">' + d.lines.map(l => '<div class="li static"><div class="grow"><div class="t">' + esc(l.Name) + '</div><div class="s">' + [l.Kind, l.Compartment, [l.Brand, l.Model].filter(Boolean).join(' '), l.Size && 'Size ' + l.Size, l.Serial && 'SN ' + l.Serial, l.Owner].filter(Boolean).map(esc).join(' · ') + (l.Note ? '<br>' + esc(l.Note) : '') + '</div></div>' + chip(l.Status, l.Kind === 'Personal') + '</div>').join('') + '</div>' +
             (d.ropes.length ? '<div class="section-title">Rope inspections</div><div class="list">' + d.ropes.map(x => '<div class="li static"><div class="grow"><div class="t">🪢 ' + esc(x.Rope) + '</div><div class="s">Used: ' + esc(x.UsedSinceLast) + (x.DateUsed ? ' ' + fmtDate(x.DateUsed) : '') + (x.UseType ? ' · ' + esc(x.UseType) : '') + ' · Damage: ' + esc(x.Damage) + (x.DamageDesc ? ' — ' + esc(x.DamageDesc) : '') + '</div></div></div>').join('') + '</div>' : '') }] });
       } catch (err) { toast(err.message, 'bad'); }
@@ -1399,5 +1409,89 @@ route(/^admin\/comp\/([^/]+)$/, (id) => {
   onClick('[data-rmphoto]', async (e, b) => {
     if (!(await confirmBox('Remove this photo? It’s moved to the Drive trash.', 'Remove', true)) || !needOnline()) return;
     try { const r = await api('photoRemove', { compartmentId: id, fileId: b.dataset.rmphoto }); setPhotos(r.photos); toast('Removed.'); render(); } catch (err) { toast(err.message, 'bad'); }
+  });
+});
+
+
+/* ---------- Boats: paddle or power, owner, brand / model; power boats add motor brand, size and battery ---------- */
+async function boatForm(v, agencyId) {
+  let picked = null;
+  const val = v || { BoatType: '', AgencyID: agencyId || '', Battery: '' };
+  const r = await formModal({ title: v ? 'Edit boat' : 'Add boat', submit: v ? 'Save' : 'Add', values: val,
+    fields: [{ name: 'Name', label: 'Boat name', required: true, placeholder: 'e.g. Boat 1, Zodiac, Rescue raft' },
+      { name: 'BoatType', label: 'Paddle or power', type: 'select', required: true, options: [['', '— choose —'], ['Paddle', 'Paddle boat'], ['Power', 'Power boat']] },
+      { name: 'AgencyID', label: 'Owner', type: 'select', required: true, options: [['', '— choose —']].concat(agencyOpts()) },
+      { type: 'html', html: comboHtml('Brand', val.Brand || '', 'Brand', 'Start typing a brand', true) + comboHtml('Model', val.Model || '', 'Model', 'Pick a brand first', true) },
+      { type: 'html', html: '<div id="powerBox" class="partblock"' + (val.BoatType === 'Power' ? '' : ' hidden') + '><div class="parthead">Motor</div>' +
+        comboHtml('MotorBrand', val.MotorBrand || '', 'Motor brand', 'Start typing a brand', true) +
+        '<label class="f"><span>Motor size *</span><input name="MotorSize" type="text" value="' + esc(val.MotorSize || '') + '" placeholder="e.g. 25 HP"></label>' +
+        '<label class="f"><span>Battery *</span><select name="Battery"><option value="">— choose —</option><option value="Yes"' + (val.Battery === 'Yes' ? ' selected' : '') + '>Yes — has a battery</option><option value="No"' + (val.Battery === 'No' ? ' selected' : '') + '>No battery</option></select></label></div>' },
+      { name: 'Notes', label: 'Notes', type: 'textarea', rows: 2 }],
+    actions: v ? [{ label: 'Remove boat', value: 'remove', danger: true }] : [],
+    onOpen: form => {
+      wireBrandItem(form, 'Boat');
+      const mb = form.elements.MotorBrand;
+      wireCombo(mb, { options: brandList, noun: 'brand', empty: 'No brands yet — type one to add it' });
+      const box = $('#powerBox', form), ty = form.elements.BoatType;
+      ty.addEventListener('change', () => { box.hidden = ty.value !== 'Power'; });
+      const orig = form.onsubmit;
+      form.onsubmit = async e => {
+        e.preventDefault();
+        // every required field first (the confirm pop-ups below replace this form)
+        if (!form.elements.Brand.value.trim()) { toast('Boat brand is required.', 'bad'); form.elements.Brand.focus(); return; }
+        if (!form.elements.Model.value.trim()) { toast('Boat model is required.', 'bad'); form.elements.Model.focus(); return; }
+        const power = ty.value === 'Power';
+        const b = mb.value.trim(), size = form.elements.MotorSize.value.trim(), bat = form.elements.Battery.value;
+        if (power && !b) { toast('Motor brand is required for a power boat.', 'bad'); mb.focus(); return; }
+        if (power && !size) { toast('Motor size is required for a power boat.', 'bad'); form.elements.MotorSize.focus(); return; }
+        if (power && !bat) { toast('Say whether the motor has a battery.', 'bad'); form.elements.Battery.focus(); return; }
+        if (!form.reportValidity()) return;
+        const bm = await checkBrandItem(form, 'Boat', ['Brand', 'Model'], null, null, 'Boat');
+        if (!bm) return;
+        let motor = { MotorBrand: '', MotorSize: '', Battery: '' };
+        if (power) {
+          const known = brandList().find(x => lcs(x) === lcs(b));
+          if (!known && !(await confirmBox('“' + esc(b) + '” isn’t in the brand list yet. Add it as a new brand?', 'Add brand'))) return;
+          motor = { MotorBrand: known || b, MotorSize: size, Battery: bat };
+        }
+        picked = Object.assign({}, bm, motor);
+        orig.call(form, e);
+      };
+    } });
+  if (!r || r._action) return r;
+  return Object.assign(r, picked || {});
+}
+
+route(/^admin\/boat\/([^/]+)$/, (id) => {
+  if (!gearGuard()) return;
+  const v = st().vehicles.find(x => x.VehicleID === id);
+  if (!v) { location.hash = '#/admin'; return; }
+  const ag = st().agencies.find(a => a.AgencyID === v.AgencyID) || {};
+  const equip = st().large.filter(l => l.VehicleID === id);
+  const row = (k, val) => val ? '<div class="row" style="padding:3px 0"><span class="muted" style="width:110px">' + k + '</span><b class="grow">' + esc(val) + '</b></div>' : '';
+  setPage('🚤 ' + v.Name, '<div class="card">' + row('Type', v.BoatType ? v.BoatType + ' boat' : '—') + row('Owner', ag.Name || '—') + row('Brand', v.Brand) + row('Model', v.Model) +
+      (v.BoatType === 'Power' ? row('Motor brand', v.MotorBrand) + row('Motor size', v.MotorSize) + row('Battery', v.Battery === 'Yes' ? 'Yes' : v.Battery === 'No' ? 'No' : '') : '') + row('Notes', v.Notes) +
+      '<div class="btns" style="margin-top:10px"><button class="btn" id="editBoat">Edit</button><button class="btn danger" id="rmBoat">Remove</button></div></div>' +
+    '<div class="small muted" style="margin:8px 2px">Boat check: inflation' + (v.BoatType === 'Power' ? ', fuel, oil' + (v.Battery === 'Yes' ? ', battery' : '') : '') + ', then every item below.</div>' +
+    '<div class="section-title">Equipment stored in the boat <span><button class="btn small" id="bulkEq">Bulk add</button> <button class="btn small" id="addEq">+ Add</button></span></div><div class="list" data-sort-table="LargeEquipment">' +
+    equip.map(l => '<div class="li static"><button class="linkbtn grow" style="text-align:left;color:inherit" data-eq="' + l.EquipID + '"><div class="t">' + esc(l.Name) + (Number(l.Qty) > 1 ? ' <span class="qty">× ' + esc(l.Qty) + '</span>' : '') + '</div>' + (l.Notes ? '<div class="s">' + esc(l.Notes) + '</div>' : '') + '</button>' + orderBtns('LargeEquipment', l.EquipID) + '</div>').join('') +
+    (equip.length ? '' : '<div class="empty">No equipment yet. Add what’s kept in this boat: paddles, PFDs, throw bags, anchor, fire extinguisher…</div>') + '</div>',
+  { back: '#/admin/agency/' + v.AgencyID });
+  $('#editBoat').onclick = async () => {
+    const r = await boatForm(v);
+    if (!r) return;
+    if (r._action === 'remove') { if (await removeRec('Vehicles', id, v.Name)) location.hash = '#/admin/agency/' + v.AgencyID; return; }
+    if (await saveRec('Vehicles', Object.assign({ VehicleID: id, Kind: 'Boat' }, r))) render();
+  };
+  $('#rmBoat').onclick = async () => { if (await removeRec('Vehicles', id, v.Name)) location.hash = '#/admin/agency/' + v.AgencyID; };
+  const eqFields = [{ name: 'Name', label: 'Item', required: true }, { name: 'Qty', label: 'Quantity', type: 'number', min: 1, inputmode: 'numeric' }, { name: 'Notes', label: 'Notes', type: 'textarea', rows: 2, help: 'Shown under the item during the boat check, e.g. where it’s stowed.' }];
+  $('#addEq').onclick = async () => { const r = await formModal({ title: 'Add equipment', submit: 'Add', fields: eqFields, values: { Qty: 1 } }); if (r && await saveRec('LargeEquipment', Object.assign({ VehicleID: id, CompartmentID: '' }, r))) render(); };
+  $('#bulkEq').onclick = () => bulkPrompt('Add equipment', 'One per line as <b>Name, qty</b> (qty optional), e.g.<br>PFD, 6<br>Throw bag, 2<br>Anchor', 'LargeEquipment', 'VehicleID', id);
+  onClick('[data-eq]', async (e, b) => {
+    const l = equip.find(x => x.EquipID === b.dataset.eq);
+    const r = await formModal({ title: 'Equipment', values: l, fields: eqFields, actions: [{ label: 'Remove', value: 'remove', danger: true }] });
+    if (!r) return;
+    if (r._action === 'remove') { if (await removeRec('LargeEquipment', l.EquipID, l.Name)) render(); return; }
+    if (await saveRec('LargeEquipment', Object.assign({ EquipID: l.EquipID }, r))) render();
   });
 });
