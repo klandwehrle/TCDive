@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.22.4';
+const APP_BUILD = '1.23';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -1149,13 +1149,54 @@ function bagStatus(bagId) {
   return { s: lc.problems.length ? 'Deficient' : 'Good', at: lc.at, by: lc.by, pending: lc.pending, n: lc.problems.length };
 }
 
+/* ---------- Find one bag: search by name / vehicle / compartment / what's inside, or scan its label ---------- */
+function bagFinderHtml(agencyId) {
+  return '<div class="bagfind"><div class="row" style="gap:8px"><input type="search" id="bagSearch" class="grow" placeholder="Find a bag or item…" autocomplete="off">' +
+    '<a class="btn" href="#/scan" title="Scan a bag label">📷 Scan</a></div><div id="bagHits"' + (agencyId ? ' data-ag="' + esc(agencyId) + '"' : '') + '></div></div>';
+}
+function wireBagFinder(onEmpty) {
+  const inp = $('#bagSearch'), out = $('#bagHits'); if (!inp) return;
+  const ag = out.dataset.ag || '';
+  const vehs = {}; st().vehicles.forEach(v => { vehs[v.VehicleID] = v; });
+  const comps = {}; st().compartments.forEach(c => { comps[c.CompartmentID] = c; });
+  const ags = {}; st().agencies.forEach(a => { ags[a.AgencyID] = a; });
+  const show = () => {
+    const t = inp.value.trim().toLowerCase();
+    if (onEmpty) onEmpty(!t);
+    if (!t) { out.innerHTML = ''; return; }
+    const words = t.split(/\s+/);
+    const hits = [];
+    st().bags.forEach(b => {
+      const v = vehs[b.VehicleID] || {}; if (ag && v.AgencyID !== ag) return;
+      const c = comps[b.CompartmentID] || {};
+      const inside = st().items.filter(i => i.BagID === b.BagID).map(i => i.Name).concat(st().ropes.filter(r => r.BagID === b.BagID).map(r => r.Name || r.Code));
+      const own = [b.Name, v.Name, c.Name, (ags[v.AgencyID] || {}).Name, b.Code].join(' ').toLowerCase();
+      if (!words.every(w => own.includes(w) || inside.some(n => String(n).toLowerCase().includes(w)))) return;
+      const matchIn = words.some(w => !own.includes(w)) ? inside.filter(n => words.some(w => String(n).toLowerCase().includes(w))) : [];
+      hits.push({ b, v, c, matchIn, nameHit: String(b.Name).toLowerCase().includes(words[0]) });
+    });
+    hits.sort((x, y) => (y.nameHit - x.nameHit) || String(x.b.Name).localeCompare(String(y.b.Name)));
+    out.innerHTML = '<div class="list" style="margin-top:8px">' + hits.slice(0, 40).map(h => {
+      const s2 = bagStatus(h.b.BagID), dr = S.drafts['bag:' + h.b.BagID];
+      return '<a class="li" href="#/bag/' + h.b.BagID + '"><div class="grow"><div class="t">🎒 ' + esc(h.b.Name) + '</div><div class="s">' + esc([h.v.Name, h.c.Name, st().agencies.length > 1 && !ag ? (ags[h.v.AgencyID] || {}).Name : ''].filter(Boolean).join(' · ')) + '</div>' +
+        (h.matchIn.length ? '<div class="s">Has: ' + esc(h.matchIn.slice(0, 3).join(', ')) + (h.matchIn.length > 3 ? '…' : '') + '</div>' : '') +
+        '<div class="s">' + (dr ? '<b>Check in progress</b>' : s2.at ? 'Checked ' + fmtDT(s2.at) + ' · ' + esc(s2.by) : 'Never checked') + '</div></div>' +
+        (s2.s === 'Deficient' ? '<span class="chip bad">' + plural(s2.n, 'problem') + '</span>' : '') + '<span class="chev">›</span></a>';
+    }).join('') + (hits.length ? '' : '<div class="empty">No bag matches “' + esc(inp.value.trim()) + '”.</div>') + '</div>' +
+      (hits.length > 40 ? '<div class="small muted">Showing 40 of ' + hits.length + ' — type more to narrow it down.</div>' : '');
+  };
+  inp.oninput = show;
+  inp.onkeydown = e => { if (e.key === 'Enter') { const a = $('#bagHits a.li'); if (a) location.hash = a.getAttribute('href'); } };
+}
+
 route(/^group$/, () => {
   const ags = st().agencies;
   if (ags.length === 1) { location.replace('#/agency/' + ags[0].AgencyID); return; }
-  setPage('Group gear', '<div class="list">' + ags.map(a => {
+  setPage('Group gear', bagFinderHtml() + '<div id="grpMain"><div class="list">' + ags.map(a => {
     const vs = st().vehicles.filter(v => v.AgencyID === a.AgencyID);
     return '<a class="li" href="#/agency/' + a.AgencyID + '"><div class="grow"><div class="t">' + esc(a.Name) + '</div><div class="s">' + plural(vs.length, 'vehicle') + '</div></div><span class="chev">›</span></a>';
-  }).join('') + (ags.length ? '' : '<div class="empty">No group gear set up yet.' + (isAdmin() ? ' <a href="#/admin">Add an agency in Admin</a>.' : ' An admin needs to add it.') + '</div>') + '</div>', { back: '#/', refreshable: true });
+  }).join('') + (ags.length ? '' : '<div class="empty">No group gear set up yet.' + (isAdmin() ? ' <a href="#/admin">Add an agency in Admin</a>.' : ' An admin needs to add it.') + '</div>') + '</div></div>', { back: '#/', refreshable: true });
+  wireBagFinder(empty => { $('#grpMain').hidden = !empty; });
 });
 
 route(/^agency\/([^/]+)$/, (id) => {
@@ -1168,13 +1209,14 @@ route(/^agency\/([^/]+)$/, (id) => {
     return '<a class="li" href="#/boat/' + v.VehicleID + '"><div class="grow"><div class="t">🚤 ' + esc(v.Name) + '</div><div class="s">' + esc(boatInfo(v)) + '</div><div class="s">' +
       (dr ? '<b>Check in progress</b>' : lb ? 'Checked ' + fmtDT(lb.at) + ' · ' + esc(lb.by) : 'Never checked') + '</div></div>' + (lb && lb.problems.length ? '<span class="chip bad">' + plural(lb.problems.length, 'problem') + '</span>' : '') + '<span class="chev">›</span></a>';
   }).join('') + '</div>' : '';
-  setPage(a.Name, (boats.length && vs.length ? '<div class="section-title">Vehicles</div>' : '') + (vs.length || !boats.length ? '<div class="list">' : '<div class="list" hidden>') + vs.map(v => {
+  setPage(a.Name, bagFinderHtml(id) + '<div id="grpMain">' + (boats.length && vs.length ? '<div class="section-title">Vehicles</div>' : '') + (vs.length || !boats.length ? '<div class="list">' : '<div class="list" hidden>') + vs.map(v => {
     const bags = vehBags(v.VehicleID);
     const def = bags.filter(b => bagStatus(b.BagID).s === 'Deficient').length;
     const rig = S.boot.lastChecks.rig[v.VehicleID];
     return '<a class="li" href="#/vehicle/' + v.VehicleID + '"><div class="grow"><div class="t">' + esc(v.Name) + '</div><div class="s">' + plural(bags.length, 'bag') +
       (rig ? ' · rig checked ' + fmtDate(rig.at) : '') + '</div></div>' + (def ? '<span class="chip bad">' + def + ' deficient</span>' : '') + '<span class="chev">›</span></a>';
-  }).join('') + (vs.length ? '' : '<div class="empty">No vehicles yet.</div>') + '</div>' + boatList, { back: st().agencies.length > 1 ? '#/group' : '#/', refreshable: true });
+  }).join('') + (vs.length ? '' : '<div class="empty">No vehicles yet.</div>') + '</div>' + boatList + '</div>', { back: st().agencies.length > 1 ? '#/group' : '#/', refreshable: true });
+  wireBagFinder(empty => { $('#grpMain').hidden = !empty; });
 });
 
 /* ---------- vehicle → compartments → bags. A bag only counts once its contents were checked. ---------- */
@@ -1482,7 +1524,7 @@ route(/^scan(?:\/(.+))?$/, async (code) => {
   }
   setPage('Scan a label', '<div class="scanbox" id="scanbox"><video id="vid" playsinline muted></video><div class="frame"></div><button class="btn small torch" id="torch" hidden>🔦</button></div>' +
     '<div class="center small muted" id="scanMsg">Starting camera…</div>' +
-    '<form class="card" id="codeForm" style="margin-top:12px"><label class="f"><span>Or type the code under the barcode</span><input name="code" type="text" placeholder="B-1EADE131C9" autocapitalize="characters" autocomplete="off"></label><button class="btn block">Open</button></form>', { back: '#/' });
+    '<form class="card" id="codeForm" style="margin-top:12px"><label class="f"><span>Or type the code under the barcode</span><input name="code" type="text" placeholder="B-1EADE131C9" autocapitalize="characters" autocomplete="off"></label><button class="btn block">Open</button></form>', { back: st().agencies.length > 1 ? '#/group' : st().agencies.length ? '#/agency/' + st().agencies[0].AgencyID : '#/' });
   $('#codeForm').onsubmit = e => {
     e.preventDefault();
     const c = e.target.code.value.trim().toUpperCase();
