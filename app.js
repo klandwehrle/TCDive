@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.18.8';
+const APP_BUILD = '1.19';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -1166,7 +1166,7 @@ route(/^bag\/([^/]+)$/, (bagId, q) => {
         (last ? last.problems.filter(p => p.kind === 'Rope' && !damagedRopes.some(r => r.RopeID === p.refId)).map(p => '<li><b>Rope ' + esc(p.name) + '</b>: ' + esc(p.status) + (p.note ? ' — ' + esc(p.note) : '') + '</li>').join('') : '') +
         '</ul><div class="small muted" style="margin-top:4px">Nothing is pre-filled — check each item again.</div></div>' : '') +
       (items.length ? '<div class="row" style="margin-bottom:8px"><div class="grow small muted">Tap = present · ⋯ = missing / damaged</div><button class="btn small" id="allBtn">Check all</button></div>' +
-        '<div class="ck">' + items.map(i => ckRow(i.ItemID, esc(i.Name) + (Number(i.Qty) > 1 ? ' <span class="qty">× ' + esc(i.Qty) + '</span>' : ''), '', d.lines[i.ItemID], lastMap[i.ItemID])).join('') + '</div>' : (ropes.length ? '' : '<div class="empty card">No equipment listed for this bag yet.</div>')) +
+        '<div class="ck">' + items.map(i => ckRow(i.ItemID, (i.Kind === 'Harness' ? '🧗 ' : '') + esc(i.Name) + (Number(i.Qty) > 1 ? ' <span class="qty">× ' + esc(i.Qty) + '</span>' : ''), i.Kind === 'Harness' && typeof harnessInfo === 'function' ? esc(harnessInfo(i)) : (i.Kind === 'Harness' ? esc([i.HarnessType && 'Class ' + i.HarnessType, i.Brand, i.Model, i.Serial && 'SN ' + i.Serial, i.MfgDate && 'MFG ' + fmtDate(i.MfgDate)].filter(Boolean).join(' · ')) : ''), d.lines[i.ItemID], lastMap[i.ItemID])).join('') + '</div>' : (ropes.length ? '' : '<div class="empty card">No equipment listed for this bag yet.</div>')) +
       (ropes.length ? '<div class="section-title">Ropes</div><div class="ck">' + ropes.map(r => ropeCard(r, d.ropes[r.RopeID] || {}, ropeTypes, lastMap[r.RopeID])).join('') + '</div>' : '') +
       '<label class="f"><span>Notes for this check (optional)</span><textarea id="ckNotes" rows="2">' + esc(d.notes) + '</textarea></label>' +
       submitBar(done, items.length + ropes.length, 'Submit'), { back: '#/vehicle/' + bag.VehicleID, keepScroll: true });

@@ -277,7 +277,8 @@ route(/^admin\/bag\/([^/]+)$/, (id) => {
   const b = st().bags.find(x => x.BagID === id);
   if (!b) { location.hash = '#/admin'; return; }
   const v = st().vehicles.find(x => x.VehicleID === b.VehicleID) || {};
-  const items = st().items.filter(i => i.BagID === id), ropes = st().ropes.filter(r => r.BagID === id);
+  const all = st().items.filter(i => i.BagID === id), ropes = st().ropes.filter(r => r.BagID === id);
+  const items = all.filter(i => i.Kind !== 'Harness'), harnesses = all.filter(i => i.Kind === 'Harness');
   setPage(b.Name, '<div class="small muted" style="margin:-4px 2px 10px">' + esc(v.Name || '') + ' · label code <b>' + esc(b.Code) + '</b></div>' +
     '<div class="btns" style="margin-bottom:12px"><button class="btn" id="editBag">Edit / move</button><a class="btn" href="#/admin/labels?scope=bag&id=' + id + '">Print labels</a><button class="btn danger" id="rmBag">Remove</button></div>' +
     '<div class="section-title">Equipment <span><button class="btn small" id="bulkItem">Bulk add</button> <button class="btn small" id="addItem">+ Add</button></span></div><div class="list" data-sort-table="Items">' +
@@ -286,7 +287,10 @@ route(/^admin\/bag\/([^/]+)$/, (id) => {
     '<div class="section-title">Ropes <button class="btn small" id="addRope">+ Rope</button></div><div class="list">' +
     ropes.map(r => '<button class="li" data-rope="' + r.RopeID + '"><div class="grow"><div class="t">🪢 ' + esc(r.Name) + '</div><div class="s">' + [r.Type, r.Length && r.Length + ' ft', r.Serial && 'SN ' + r.Serial, r.LotNo && 'lot ' + r.LotNo, r.MfgDate && 'made ' + fmtDate(r.MfgDate), r.InServiceDate && 'in service ' + fmtDate(r.InServiceDate), r.Code].filter(Boolean).map(esc).join(' · ') + '</div>' +
       (r.DamageNotes && r.Status !== 'In Service' ? '<div class="damage-note">' + esc(r.DamageNotes) + '</div>' : '') + '</div>' + chip(r.Status === 'In Service' ? 'Good' : r.Status) + '<span class="chev">›</span></button>').join('') +
-    (ropes.length ? '' : '<div class="empty">No ropes in this bag.</div>') + '</div>', { back: '#/admin/vehicle/' + b.VehicleID });
+    (ropes.length ? '' : '<div class="empty">No ropes in this bag.</div>') + '</div>' +
+    '<div class="section-title">Harnesses <button class="btn small" id="addHarness">+ Harness</button></div><div class="list">' +
+    harnesses.map(h => '<button class="li" data-harness="' + h.ItemID + '"><div class="grow"><div class="t">🧗 ' + esc(h.Name) + '</div><div class="s">' + esc(harnessInfo(h)) + '</div></div><span class="chev">›</span></button>').join('') +
+    (harnesses.length ? '' : '<div class="empty">No harnesses in this bag.</div>') + '</div>', { back: '#/admin/vehicle/' + b.VehicleID });
 
   $('#editBag').onclick = async () => {
     let vid = b.VehicleID;
@@ -304,6 +308,14 @@ route(/^admin\/bag\/([^/]+)$/, (id) => {
     if (!r) return;
     if (r._action === 'remove') { if (await removeRec('Items', i.ItemID, i.Name)) render(); return; }
     if (await saveRec('Items', Object.assign({ ItemID: i.ItemID }, r))) render();
+  });
+  $('#addHarness').onclick = async () => { const r = await harnessForm(null, id); if (r && await saveRec('Items', Object.assign({ BagID: id, Kind: 'Harness' }, r), 'Harness added.')) { refreshBoot(false).catch(() => {}); render(); } };
+  onClick('[data-harness]', async (e, btn) => {
+    const h = harnesses.find(x => x.ItemID === btn.dataset.harness);
+    const r = await harnessForm(h, id);
+    if (!r) return;
+    if (r._action === 'remove') { if (await removeRec('Items', h.ItemID, h.Name)) render(); return; }
+    if (await saveRec('Items', Object.assign({ ItemID: h.ItemID }, r))) { refreshBoot(false).catch(() => {}); render(); }
   });
   $('#addRope').onclick = async () => { const r = await formModal({ title: 'Add rope', submit: 'Add', fields: ropeFields(), values: { InServiceDate: todayISO() } }); if (r && await saveRec('Ropes', Object.assign({ BagID: id }, r), 'Rope added — print its label.')) render(); };
   onClick('[data-rope]', async (e, btn) => {
@@ -1246,3 +1258,41 @@ route(/^service$/, async (q) => {
   };
   draw();
 });
+
+
+/* ---------- Harnesses in bags (tracked like ropes): type (class 1–3), brand, model, serial, date of MFG ---------- */
+function harnessAge(mfg) {
+  if (!/^\d{4}-\d\d-\d\d$/.test(String(mfg || ''))) return '';
+  const y = (Date.now() - new Date(mfg + 'T00:00:00').getTime()) / (365.25 * 864e5);
+  return y < 1 ? 'under 1 yr old' : Math.floor(y) + ' yr' + (Math.floor(y) === 1 ? '' : 's') + ' old';
+}
+function harnessInfo(h) {
+  return [h.HarnessType && 'Class ' + h.HarnessType, [h.Brand, h.Model].filter(Boolean).join(' '), h.Serial && 'SN ' + h.Serial,
+    h.MfgDate && 'MFG ' + fmtDate(h.MfgDate) + ' (' + harnessAge(h.MfgDate) + ')', h.InServiceDate && 'in service ' + fmtDate(h.InServiceDate)].filter(Boolean).join(' · ');
+}
+async function harnessForm(h, bagId) {
+  let picked = null;
+  const r = await formModal({ title: h ? h.Name : 'Add harness', submit: h ? 'Save' : 'Add',
+    values: h ? { Name: h.Name, HarnessType: h.HarnessType, Serial: h.Serial, MfgDate: h.MfgDate, InServiceDate: h.InServiceDate, Notes: h.Notes, BagID: h.BagID } : { Name: 'Harness', HarnessType: '', InServiceDate: todayISO() },
+    fields: [{ name: 'Name', label: 'Name', required: true, help: 'e.g. Harness 3, or the name on its tag' },
+      { name: 'HarnessType', label: 'Type', type: 'select', required: true, options: [['', '— choose —'], ['1', 'Class 1'], ['2', 'Class 2'], ['3', 'Class 3']] },
+      { type: 'html', html: comboHtml('Brand', h ? h.Brand : '', 'Brand', 'Start typing a brand') + comboHtml('Model', h ? h.Model : '', 'Model', 'Pick a brand first') },
+      { name: 'Serial', label: 'Serial number' },
+      { name: 'MfgDate', label: 'Date of manufacture', type: 'date', required: true },
+      { name: 'InServiceDate', label: 'Date placed in service', type: 'date' },
+      { name: 'Notes', label: 'Notes', type: 'textarea', rows: 2 }].concat(h ? [{ name: 'BagID', label: 'Bag', type: 'select', options: st().bags.map(x => [x.BagID, x.Name + ' — ' + ((st().vehicles.find(vv => vv.VehicleID === x.VehicleID) || {}).Name || '')]) }] : []),
+    actions: h ? [{ label: 'Remove', value: 'remove', danger: true }] : [],
+    onOpen: form => {
+      wireBrandItem(form, 'Harness');
+      const orig = form.onsubmit;
+      form.onsubmit = async e => {
+        e.preventDefault();
+        const bm = await checkBrandItem(form, 'Harness', []); // existing spelling wins; new brands / models are confirmed first
+        if (!bm) return;
+        picked = bm;
+        orig.call(form, e);
+      };
+    } });
+  if (!r || r._action) return r;
+  return Object.assign(r, { Brand: picked ? picked.Brand : '', Model: picked ? picked.Model : '' });
+}
