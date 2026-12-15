@@ -1,11 +1,38 @@
 /* Dive Team Inventory — admin, reports and labels */
 'use strict';
 
-async function adminCall(action, data, okMsg) {
+/* Where each table lives in the phone's copy, so a save shows right away (the full refresh then runs in the background). */
+const LOCAL_TABLES = { Agencies: ['structure', 'agencies'], Vehicles: ['structure', 'vehicles'], Compartments: ['structure', 'compartments'], Bags: ['structure', 'bags'],
+  Items: ['structure', 'items'], LargeEquipment: ['structure', 'large'], Ropes: ['structure', 'ropes'], Specialties: [null, 'specialties'], GearTypes: [null, 'gearTypes'] };
+const LOCAL_ID = { Agencies: 'AgencyID', Vehicles: 'VehicleID', Compartments: 'CompartmentID', Bags: 'BagID', Items: 'ItemID', LargeEquipment: 'EquipID', Ropes: 'RopeID', Specialties: 'SpecialtyID', GearTypes: 'TypeID' };
+function localList(table) {
+  const at = LOCAL_TABLES[table]; if (!at || !S.boot) return null;
+  const home = at[0] ? (S.boot[at[0]] = S.boot[at[0]] || {}) : S.boot;
+  return (home[at[1]] = home[at[1]] || []);
+}
+function mergeLocal(table, rec) {
+  const list = localList(table), idf = LOCAL_ID[table];
+  if (!list || !rec || !rec[idf]) return false;
+  const i = list.findIndex(x => x[idf] === rec[idf]);
+  if (String(rec.Active) === 'No') { if (i >= 0) list.splice(i, 1); }
+  else if (i >= 0) list[i] = Object.assign({}, list[i], rec); else list.push(rec);
+  list.sort((a, b) => (Number(a.Order) || 0) - (Number(b.Order) || 0));
+  if (rec.Brand && typeof addToCatalog === 'function') addToCatalog(rec.Brand, rec.Model, rec.Kind === 'Harness' ? 'Harness' : rec.Name);
+  saveBoot();
+  return true;
+}
+let bgRefreshing = null;
+/** Full refresh without making anyone wait; redraws the page afterwards if nothing is open on it. */
+function bgRefresh() {
+  const h = location.hash;
+  if (!bgRefreshing) bgRefreshing = refreshBoot(false).catch(() => {}).finally(() => { bgRefreshing = null; });
+  bgRefreshing.then(() => { if (location.hash === h && !$('#modalRoot .modal')) keepScrollRender(render); });
+}
+async function adminCall(action, data, okMsg, opts) {
   try {
     const r = await api(action, data);
     if (okMsg) toast(okMsg);
-    await refreshBoot(false);
+    if (opts && opts.background) bgRefresh(); else await refreshBoot(false);
     return r;
   } catch (e) {
     toast(e.message, 'bad');
@@ -144,12 +171,20 @@ document.addEventListener('pointerdown', e => {
 
 async function saveRec(table, rec, msg) {
   if (!needOnline()) return null;
-  try { const r = await adminCall('save', { table, rec }, msg || 'Saved.'); return r.rec; } catch (e) { return null; }
+  try {
+    const r = await adminCall('save', { table, rec }, msg || 'Saved.', { background: !!LOCAL_TABLES[table] });
+    if (LOCAL_TABLES[table]) mergeLocal(table, r.rec);
+    return r.rec;
+  } catch (e) { return null; }
 }
 async function removeRec(table, id, what) {
   if (!needOnline()) return false;
   if (!(await confirmBox('Remove <b>' + esc(what) + '</b>? It disappears from the app; its history stays in the sheet.', 'Remove', true))) return false;
-  try { await adminCall('remove', { table, id }, 'Removed.'); return true; } catch (e) { return false; }
+  try {
+    await adminCall('remove', { table, id }, 'Removed.', { background: !!LOCAL_TABLES[table] });
+    const list = localList(table); if (list) { const i = list.findIndex(x => x[LOCAL_ID[table]] === id); if (i >= 0) list.splice(i, 1); saveBoot(); }
+    return true;
+  } catch (e) { return false; }
 }
 async function bulkPrompt(title, help, table, parentField, parentId, extra) {
   if (!needOnline()) return;
@@ -157,7 +192,11 @@ async function bulkPrompt(title, help, table, parentField, parentId, extra) {
   if (!v) return;
   const lines = v.lines.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   if (!lines.length) return;
-  try { const r = await adminCall('bulkAdd', Object.assign({ table, parentField, parentId, lines }, extra ? { compartmentId: v.compartmentId } : {})); toast('Added ' + r.added + '.'); } catch (e) { return; }
+  try {
+    const r = await adminCall('bulkAdd', Object.assign({ table, parentField, parentId, lines }, extra ? { compartmentId: v.compartmentId } : {}), '', { background: !!LOCAL_TABLES[table] });
+    (r.rows || []).forEach(x => mergeLocal(table, x));
+    toast('Added ' + r.added + '.');
+  } catch (e) { return; }
   render();
 }
 
