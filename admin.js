@@ -267,7 +267,8 @@ const ropeStatusOpts = ['In Service', 'Damaged - Review', 'Out of Service'];
 function ropeFields() {
   const types = settings().ropeTypes || [];
   return [{ name: 'Name', label: 'Rope name', required: true, placeholder: 'e.g. 150 ft red' }, { name: 'Type', label: 'Type', type: 'select', options: [['', '— choose —']].concat(types.map(t => [t, t])) },
-    { name: 'Length', label: 'Length (ft)', inputmode: 'numeric' }, { name: 'Color', label: 'Color' }, { name: 'Serial', label: 'Serial / lot number' }, { name: 'Manufacturer', label: 'Manufacturer' },
+    { name: 'Length', label: 'Length (ft)', inputmode: 'numeric' }, { name: 'Color', label: 'Color' }, { name: 'Serial', label: 'Serial number' }, { name: 'Manufacturer', label: 'Manufacturer' },
+    { name: 'LotNo', label: 'MFG lot #', placeholder: 'from the rope’s tag' }, { name: 'MfgDate', label: 'Date of MFG', type: 'date' },
     { name: 'InServiceDate', label: 'Date placed in service', type: 'date', help: 'Usage history in reports starts from this date.' }, { name: 'Notes', label: 'Notes', type: 'textarea', rows: 2 }];
 }
 
@@ -283,7 +284,7 @@ route(/^admin\/bag\/([^/]+)$/, (id) => {
     items.map(i => '<div class="li static"><button class="linkbtn grow" style="text-align:left;color:inherit" data-item="' + i.ItemID + '"><div class="t">' + esc(i.Name) + (Number(i.Qty) > 1 ? ' <span class="qty">× ' + esc(i.Qty) + '</span>' : '') + '</div></button>' + orderBtns('Items', i.ItemID) + '</div>').join('') +
     (items.length ? '' : '<div class="empty">No equipment yet. Bulk add: one per line, <b>Name, qty</b>.</div>') + '</div>' +
     '<div class="section-title">Ropes <button class="btn small" id="addRope">+ Rope</button></div><div class="list">' +
-    ropes.map(r => '<button class="li" data-rope="' + r.RopeID + '"><div class="grow"><div class="t">🪢 ' + esc(r.Name) + '</div><div class="s">' + [r.Type, r.Length && r.Length + ' ft', r.Serial && 'SN ' + r.Serial, r.InServiceDate && 'in service ' + fmtDate(r.InServiceDate), r.Code].filter(Boolean).map(esc).join(' · ') + '</div>' +
+    ropes.map(r => '<button class="li" data-rope="' + r.RopeID + '"><div class="grow"><div class="t">🪢 ' + esc(r.Name) + '</div><div class="s">' + [r.Type, r.Length && r.Length + ' ft', r.Serial && 'SN ' + r.Serial, r.LotNo && 'lot ' + r.LotNo, r.MfgDate && 'made ' + fmtDate(r.MfgDate), r.InServiceDate && 'in service ' + fmtDate(r.InServiceDate), r.Code].filter(Boolean).map(esc).join(' · ') + '</div>' +
       (r.DamageNotes && r.Status !== 'In Service' ? '<div class="damage-note">' + esc(r.DamageNotes) + '</div>' : '') + '</div>' + chip(r.Status === 'In Service' ? 'Good' : r.Status) + '<span class="chev">›</span></button>').join('') +
     (ropes.length ? '' : '<div class="empty">No ropes in this bag.</div>') + '</div>', { back: '#/admin/vehicle/' + b.VehicleID });
 
@@ -662,7 +663,7 @@ function reportHtml(rep) {
 }
 
 function ropeReportHtml(r) {
-  return '<div class="hr"></div><div class="row"><div class="grow"><b>🪢 ' + esc(r.name) + '</b> <span class="small muted">' + [r.type, r.length && r.length + ' ft', r.color, r.serial && 'SN ' + r.serial, r.manufacturer].filter(Boolean).map(esc).join(' · ') + '</span></div>' + chip(r.status === 'In Service' ? 'Good' : r.status) + '</div>' +
+  return '<div class="hr"></div><div class="row"><div class="grow"><b>🪢 ' + esc(r.name) + '</b> <span class="small muted">' + [r.type, r.length && r.length + ' ft', r.color, r.serial && 'SN ' + r.serial, r.manufacturer, r.lotNo && 'lot ' + r.lotNo, r.mfgDate && 'MFG ' + fmtDate(r.mfgDate)].filter(Boolean).map(esc).join(' · ') + '</span></div>' + chip(r.status === 'In Service' ? 'Good' : r.status) + '</div>' +
     '<dl class="kv small" style="margin-top:6px"><dt>In service</dt><dd>' + (r.inService ? fmtDate(r.inService) + (r.ageDays !== null ? ' (' + (r.ageDays >= 365 ? (r.ageDays / 365).toFixed(1) + ' yrs' : r.ageDays + ' days') + ')' : '') : '—') + '</dd>' +
     '<dt>Uses</dt><dd>' + r.uses + (r.uses ? ' — ' + Object.keys(r.byType).map(k => esc(k) + ' ' + r.byType[k]).join(', ') : '') + '</dd>' +
     '<dt>Inspections</dt><dd>' + r.inspections + (r.lastInspection ? ' · last ' + fmtDate(r.lastInspection) : '') + '</dd>' +

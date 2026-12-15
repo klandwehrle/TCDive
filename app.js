@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.18.7';
+const APP_BUILD = '1.18.8';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -1205,7 +1205,7 @@ route(/^bag\/([^/]+)$/, (bagId, q) => {
 
 function ropeCard(r, x, useTypes, lastProb) {
   const seg = (field, opts) => '<div class="seg" data-rope="' + r.RopeID + '" data-field="' + field + '">' + opts.map(o => '<button type="button" data-v="' + esc(o[0]) + '" class="' + (o[2] || '') + (x[field] === o[0] ? ' on' : '') + '">' + esc(o[1]) + '</button>').join('') + '</div>';
-  const info = [r.Type, r.Length && r.Length + (/\d$/.test(r.Length) ? ' ft' : ''), r.Color, r.Serial && 'SN ' + r.Serial, r.InServiceDate && 'in service ' + fmtDate(r.InServiceDate)].filter(Boolean).map(esc).join(' · ');
+  const info = [r.Type, r.Length && r.Length + (/\d$/.test(r.Length) ? ' ft' : ''), r.Color, r.Serial && 'SN ' + r.Serial, r.LotNo && 'lot ' + r.LotNo, r.MfgDate && 'MFG ' + fmtDate(r.MfgDate), r.InServiceDate && 'in service ' + fmtDate(r.InServiceDate)].filter(Boolean).map(esc).join(' · ');
   return '<div class="rope" id="rope-' + r.RopeID + '"><div class="row"><div class="grow"><div class="ck-name">🪢 ' + esc(r.Name) + '</div><div class="ck-sub">' + info + '</div></div>' + (r.Status !== 'In Service' ? chip(r.Status) : '') + '</div>' +
     (r.Status === 'Damaged - Review' && r.DamageNotes ? '<div class="damage-note">⚠ Damage reported: ' + esc(r.DamageNotes) + '</div>' : '') +
     (lastProb && lastProb.status === 'Missing' ? '<div class="warn-tag">⚠ Last check: Missing' + (lastProb.note ? ' — ' + esc(lastProb.note) : '') + '</div>' : '') +
