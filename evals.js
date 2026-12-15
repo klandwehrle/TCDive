@@ -57,6 +57,8 @@ async function evalLogo() {
   } catch (e) { logoDataUrl = ''; }
   return logoDataUrl;
 }
+// Load the logo ahead of time so the Print buttons can print straight from the tap (iPhone blocks a print that waits on a download).
+setTimeout(() => { evalLogo(); }, 3000);
 
 function evalSheetHtml(e, logo) {
   const f = e.snapshot || evalForms().find(x => x.id === e.formId) || { skills: [] };
@@ -99,12 +101,7 @@ function evalSheetHtml(e, logo) {
 }
 
 function printSheets(htmls) {
-  const root = $('#printRoot');
-  root.innerHTML = htmls.map((h, i) => '<div style="' + (i ? 'page-break-before:always;break-before:page;' : '') + '">' + h + '</div>').join('');
-  document.body.classList.add('printing');
-  const done = () => { document.body.classList.remove('printing'); root.innerHTML = ''; window.removeEventListener('afterprint', done); };
-  window.addEventListener('afterprint', done);
-  setTimeout(() => window.print(), 300);
+  printHtml(htmls.map((h, i) => '<div style="' + (i ? 'page-break-before:always;break-before:page;' : '') + '">' + h + '</div>').join(''));
 }
 
 

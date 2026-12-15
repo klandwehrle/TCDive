@@ -86,7 +86,7 @@ route(/^cyl$/, (q) => {
     if (isAdmin()) {
       $('#cyAdd').onclick = () => cylEdit(null);
       $('#cyBulk').onclick = cylBulkAdd;
-      $('#cyPrint').onclick = () => cylPrint(shown);
+      $('#cyPrint').onclick = () => printHtml(cylPrintHtml(shown));
       $('#cyTypes').onclick = cylTypesManager;
       $('#cyImport').onclick = cylImportFlow;
     }
@@ -94,16 +94,13 @@ route(/^cyl$/, (q) => {
   draw();
 });
 
-function cylPrint(list) {
+function cylPrintHtml(list) {
   const rows = list.map(c => '<tr><td>' + esc(c.tankNo || '') + '</td><td>' + esc(c.serial) + '</td><td>' + esc(c.type) + '</td><td>' + esc(c.color || '') + '</td><td>' + esc(c.owner) + '</td><td>' + esc(cylWhere(c)) + '</td><td>' + esc(fmtDate(c.lastHydro)) + ' ' + esc(c.hydroResult || '') +
     '</td><td>' + esc(fmtDate(c.hydroDue)) + '</td><td>' + esc(fmtDate(c.lastVisual)) + ' ' + esc(c.visualResult || '') + '</td><td>' + esc(fmtDate(c.visualDue)) + '</td><td>' + esc(c.status || '') + '</td></tr>').join('');
   const th = 'style="text-align:left;border-bottom:2px solid #000;padding:4px;font-size:11px"';
-  $('#printRoot').innerHTML = '<div style="font-family:Arial,sans-serif;color:#000"><h2 style="margin:0 0 4px">' + esc(settings().appName) + ' — Scuba cylinders</h2><div style="font-size:11px;margin-bottom:8px">Printed ' + esc(fmtDT(new Date().toISOString())) + ' · ' + plural(list.length, 'cylinder') + '</div>' +
+  return '<div style="font-family:Arial,sans-serif;color:#000"><h2 style="margin:0 0 4px">' + esc(settings().appName) + ' — Scuba cylinders</h2><div style="font-size:11px;margin-bottom:8px">Printed ' + esc(fmtDT(new Date().toISOString())) + ' · ' + plural(list.length, 'cylinder') + '</div>' +
     '<table style="width:100%;border-collapse:collapse;font-size:11px"><tr><th ' + th + '>Tank #</th><th ' + th + '>Serial</th><th ' + th + '>Type</th><th ' + th + '>Color</th><th ' + th + '>Owner</th><th ' + th + '>Location</th><th ' + th + '>Last hydro</th><th ' + th + '>Hydro due</th><th ' + th + '>Last visual</th><th ' + th + '>Visual due</th><th ' + th + '>Status</th></tr>' +
     rows.replace(/<td>/g, '<td style="padding:4px;border-bottom:1px solid #ccc">') + '</table></div>';
-  document.body.classList.add('printing');
-  const done = () => { document.body.classList.remove('printing'); $('#printRoot').innerHTML = ''; window.removeEventListener('afterprint', done); };
-  window.addEventListener('afterprint', done); setTimeout(() => window.print(), 200);
 }
 
 /* ---------- one cylinder ---------- */

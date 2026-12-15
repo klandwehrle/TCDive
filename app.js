@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.22.3';
+const APP_BUILD = '1.22.4';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -1588,6 +1588,15 @@ route(/^help$/, () => {
 /* =====================================================================
  *  Start
  * ===================================================================== */
+/* Print a block of HTML. The content stays in place until the user leaves the page: phones (iPhone especially) fire
+ * "afterprint" before the print preview has drawn, so clearing it then gave a blank page. Called straight from the tap. */
+function printHtml(html) {
+  const root = $('#printRoot');
+  root.innerHTML = html;
+  document.body.classList.add('printing');
+  try { window.print(); } catch (e) { toast('This device can’t print from the app. Use Share → Print, or open the app in the browser.', 'bad'); }
+}
+window.addEventListener('hashchange', () => { if (document.body.classList.contains('printing')) { document.body.classList.remove('printing'); $('#printRoot').innerHTML = ''; } });
 window.addEventListener('hashchange', render);
 window.addEventListener('online', () => { updatePill(); syncNow(); });
 window.addEventListener('offline', updatePill);

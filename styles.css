@@ -229,7 +229,7 @@ ol.steps { padding-left: 20px; margin: 6px 0; } ol.steps li { margin: 6px 0; }
   body { background: #fff; color: #000; }
   body.printing > *:not(#printRoot) { display: none !important; }
   body:not(.printing) .topbar, body:not(.printing) .noprint, body:not(.printing) .submitbar { display: none !important; }
-  #printRoot { display: block; }
+  body.printing #printRoot { display: block !important; }
   .card, .list, .stat { box-shadow: none; border-color: #bbb; }
   .label { border-color: #ccc; }
   .chip { border: 1px solid #999; }
