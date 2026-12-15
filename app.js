@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.20';
+const APP_BUILD = '1.21';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -25,7 +25,7 @@ function fmtDT(v) {
   const d = new Date(v);
   return isNaN(d) ? String(v) : d.toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
-const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
+const plural = (n, w, pl) => n + ' ' + (n === 1 ? w : (pl || w + 's'));
 const byName = (a, b) => String(a.Name).localeCompare(String(b.Name));
 
 /* ---------- state ---------- */
@@ -1093,6 +1093,46 @@ route(/^speccheck\/([^/]+)$/, async (specId, q) => {
  * ===================================================================== */
 const vehBags = vid => st().bags.filter(b => b.VehicleID === vid);
 const vehComps = vid => st().compartments.filter(c => c.VehicleID === vid);
+
+/* ---------- compartment photos: only references are in the app; each photo is fetched when tapped (never stored) ---------- */
+const compPhotoList = c => { try { const a = JSON.parse((c && c.Photos) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } };
+const photoLink = c => { const n = compPhotoList(c).length; return n ? '<button type="button" class="photolink" data-photos="' + esc(c.CompartmentID) + '">📷 ' + (n > 1 ? n + ' photos' : 'Photo') + '</button>' : ''; };
+const photoCache = new Map(); // this visit only
+async function showCompPhotos(cid, start) {
+  const c = st().compartments.find(x => x.CompartmentID === cid); if (!c) return;
+  const list = compPhotoList(c); if (!list.length) return;
+  const v = st().vehicles.find(x => x.VehicleID === c.VehicleID) || {};
+  let i = Math.max(0, Math.min(list.length - 1, Number(start) || 0));
+  const box = () => $('#modalRoot .photobox');
+  const draw = () => {
+    const p = list[i];
+    $('#modalRoot').innerHTML = '<div class="modal-back"><div class="modal photomodal" role="dialog" aria-label="Compartment photo"><h3>' + esc(v.Name ? v.Name + ' — ' : '') + esc(c.Name) + '</h3>' +
+      '<div class="photobox"><div class="muted">Loading photo…</div></div>' + (p.c ? '<div class="small" style="margin-top:6px">' + esc(p.c) + '</div>' : '') +
+      '<div class="small muted">' + (list.length > 1 ? (i + 1) + ' of ' + list.length + ' · ' : '') + 'Added ' + fmtDate(p.at) + (p.by ? ' by ' + esc(p.by) : '') + '</div>' +
+      '<div class="btns" style="margin-top:10px">' + (list.length > 1 ? '<button class="btn" data-pv="-1"' + (i ? '' : ' disabled') + '>‹ Previous</button><button class="btn" data-pv="1"' + (i < list.length - 1 ? '' : ' disabled') + '>Next ›</button>' : '') +
+      '<button class="btn primary" data-close>Close</button></div></div></div>';
+    $('#modalRoot [data-close]').onclick = () => closeModal();
+    $$('#modalRoot [data-pv]').forEach(b => b.onclick = () => { i += Number(b.dataset.pv); draw(); });
+    $('#modalRoot .modal-back').onclick = e => { if (e.target.classList.contains('modal-back')) closeModal(); };
+    load(p);
+  };
+  const load = async p => {
+    let src = photoCache.get(p.f);
+    if (!src) {
+      if (navigator.onLine === false) { if (box()) box().innerHTML = '<div class="muted">Photos load when you have signal.</div>'; return; }
+      try { const r = await api('photoGet', { compartmentId: cid, fileId: p.f }, { timeout: 60000 }); src = 'data:' + r.mime + ';base64,' + r.data; photoCache.set(p.f, src); }
+      catch (e) { if (box()) box().innerHTML = '<div class="err-msg">' + esc(e.message) + '</div>'; return; }
+    }
+    if (box() && list[i].f === p.f) box().innerHTML = '<img src="' + src + '" alt="' + esc(c.Name) + '">';
+  };
+  draw();
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest && e.target.closest('[data-photos]');
+  if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  showCompPhotos(b.dataset.photos, b.dataset.start);
+}, true);
 function bagStatus(bagId) {
   const lc = S.boot.lastChecks && S.boot.lastChecks.bag[bagId];
   if (!lc) return { s: 'Never checked' };
@@ -1121,23 +1161,112 @@ route(/^agency\/([^/]+)$/, (id) => {
   }).join('') + (vs.length ? '' : '<div class="empty">No vehicles yet.</div>') + '</div>', { back: st().agencies.length > 1 ? '#/group' : '#/', refreshable: true });
 });
 
+/* ---------- vehicle → compartments → bags. A bag only counts once its contents were checked. ---------- */
+const NONE_COMP = '_none';
+const sameDay = (a, b) => { const x = new Date(a), y = new Date(b); return x.getFullYear() === y.getFullYear() && x.getMonth() === y.getMonth() && x.getDate() === y.getDate(); };
+function rigModel(vid) {
+  const key = 'rig:' + vid, d = S.drafts[key] || { lines: {}, started: new Date().toISOString() };
+  const comps = vehComps(vid), bags = vehBags(vid), large = st().large.filter(l => l.VehicleID === vid);
+  const known = new Set(comps.map(c => c.CompartmentID));
+  const last = S.boot.lastChecks.rig[vid];
+  const lastMap = {}; (last ? last.problems : []).forEach(p => { lastMap[(p.kind === 'Bag' ? 'B:' : 'L:') + p.refId] = p; });
+  const bagRow = b => {
+    const s = bagStatus(b.BagID), ref = 'B:' + b.BagID, line = d.lines[ref];
+    const checked = !!(s.at && (s.at >= d.started || sameDay(s.at, Date.now())));
+    const missing = !!(line && line.status === 'Missing');
+    return { ref, kind: 'Bag', id: b.BagID, name: b.Name, qty: 1, bag: b, s, checked, missing, done: checked || missing };
+  };
+  const largeRow = l => { const ref = 'L:' + l.EquipID; return { ref, kind: 'Large', id: l.EquipID, name: l.Name, qty: l.Qty, done: !!d.lines[ref] }; };
+  const groups = comps.map(c => ({ c, bags: bags.filter(b => b.CompartmentID === c.CompartmentID).map(bagRow), large: large.filter(l => l.CompartmentID === c.CompartmentID).map(largeRow) }));
+  const lb = bags.filter(b => !known.has(b.CompartmentID)).map(bagRow), ll = large.filter(l => !known.has(l.CompartmentID)).map(largeRow);
+  if (lb.length || ll.length) groups.push({ c: { CompartmentID: NONE_COMP, VehicleID: vid, Name: comps.length ? 'No compartment assigned' : 'Bags & equipment' }, bags: lb, large: ll });
+  groups.forEach(g => { g.rows = g.bags.concat(g.large); g.done = g.rows.filter(r => r.done).length; });
+  const all = groups.reduce((acc, g) => acc.concat(g.rows.map(r => Object.assign({ comp: g.c.Name }, r))), []);
+  return { key, d, groups, all, last, lastMap, inProgress: !!S.drafts[key] };
+}
+const compHref = (vid, cid) => '#/comp/' + vid + '/' + (cid || NONE_COMP);
+
 route(/^vehicle\/([^/]+)$/, (id) => {
   const v = st().vehicles.find(x => x.VehicleID === id);
   if (!v) { location.hash = '#/group'; return; }
-  const rig = S.boot.lastChecks.rig[id];
-  const rigDraft = S.drafts['rig:' + id];
-  const comps = vehComps(id);
-  const bags = vehBags(id);
-  const groups = comps.map(c => ({ name: c.Name, bags: bags.filter(b => b.CompartmentID === c.CompartmentID) })).filter(g => g.bags.length);
-  const loose = bags.filter(b => !comps.some(c => c.CompartmentID === b.CompartmentID));
-  if (loose.length) groups.push({ name: comps.length ? 'No compartment assigned' : 'Bags', bags: loose });
-  setPage(v.Name, '<a class="rigcard" href="#/rig/' + id + '"><b>Full rig check</b><span>' + (rigDraft ? 'In progress — tap to continue' : rig ? 'Last: ' + fmtDT(rig.at) + ' · ' + esc(rig.by) + (rig.problems.length ? ' · ' + plural(rig.problems.length, 'problem') : ' · all present') : 'Compartment by compartment: is every bag and large item there?') + '</span></a>' +
-    groups.map(g => '<div class="section-title">' + esc(g.name) + '</div><div class="list">' + g.bags.map(b => {
-      const s = bagStatus(b.BagID);
-      const dr = S.drafts['bag:' + b.BagID];
-      return '<a class="li" href="#/bag/' + b.BagID + '"><div class="grow"><div class="t">' + esc(b.Name) + '</div><div class="s">' + (dr ? '<b>Check in progress</b>' : s.at ? fmtDT(s.at) + ' · ' + esc(s.by) + (s.pending ? ' · waiting to upload' : '') : 'Never checked') + '</div></div>' + chip(s.s === 'Deficient' ? 'Deficient' : s.s) + '<span class="chev">›</span></a>';
-    }).join('') + '</div>').join('') +
-    (bags.length ? '' : '<div class="empty card">No bags on this vehicle yet.</div>'), { back: '#/agency/' + v.AgencyID, refreshable: true });
+  const draw = () => {
+    const m = rigModel(id), d = m.d, last = m.last;
+    const done = m.all.filter(r => r.done).length;
+    setPage(v.Name, '<div class="small muted" style="margin:-4px 2px 10px">' + (last ? 'Last rig check ' + fmtDT(last.at) + ' · ' + esc(last.by) + (last.problems.length ? ' · ' + plural(last.problems.length, 'problem') : ' · all present') : 'No rig check yet') +
+      '. Open each compartment, then open each bag and check what’s inside.</div>' +
+      (last && last.problems.length ? '<div class="lastfound"><b class="h">Last rig check found</b><ul>' + last.problems.map(p => '<li><b>' + esc(p.name) + '</b> (' + esc(p.compartment || '') + '): ' + esc(p.status) + (p.note ? ' — ' + esc(p.note) : '') + '</li>').join('') + '</ul></div>' : '') +
+      '<div class="list">' + m.groups.map(g => {
+        const def = g.bags.filter(r => r.s.s === 'Deficient').length + g.rows.filter(r => d.lines[r.ref] && d.lines[r.ref].status !== 'Present').length;
+        const full = g.rows.length && g.done === g.rows.length;
+        return '<div class="li static comprow"><a class="grow" style="color:inherit;text-decoration:none" href="' + compHref(id, g.c.CompartmentID) + '"><div class="t">' + esc(g.c.Name) + '</div><div class="s">' +
+          [g.bags.length && plural(g.bags.length, 'bag'), g.large.length && plural(g.large.length, 'large item')].filter(Boolean).join(' · ') + (g.rows.length ? '' : 'Nothing assigned') +
+          (g.rows.length ? ' · <b>' + g.done + ' of ' + g.rows.length + ' checked</b>' : '') + '</div></a>' + (g.c.CompartmentID !== NONE_COMP ? photoLink(g.c) : '') +
+          (def ? '<span class="chip bad">' + def + ' problem' + (def > 1 ? 's' : '') + '</span>' : full ? '<span class="chip good">✓</span>' : '') +
+          '<a class="chev" href="' + compHref(id, g.c.CompartmentID) + '" style="text-decoration:none">›</a></div>';
+      }).join('') + (m.groups.length ? '' : '<div class="empty">No compartments or bags on this vehicle yet.</div>') + '</div>' +
+      (m.all.length ? '<label class="f" style="margin-top:12px"><span>Notes for this rig check (optional)</span><textarea id="ckNotes" rows="2">' + esc(d.notes || '') + '</textarea></label>' + submitBar(done, m.all.length, 'Submit rig check') : ''),
+    { back: '#/agency/' + v.AgencyID, refreshable: true });
+    const n = $('#ckNotes'); if (n) n.oninput = e => { const dd = draft(m.key); dd.notes = e.target.value; saveDrafts(); };
+    const sb = $('#submitBtn'); if (sb) sb.onclick = () => {
+      const miss = m.groups.filter(g => g.done < g.rows.length);
+      if (miss.length) { toast('Not finished: ' + miss.map(g => g.c.Name + ' (' + (g.rows.length - g.done) + ')').join(', '), 'bad'); return; }
+      const lines = m.all.map(r => r.kind === 'Bag'
+        ? (r.missing ? { kind: 'Bag', refId: r.id, name: r.name, expected: 1, compartment: r.comp, status: 'Missing', note: d.lines[r.ref].note || '' }
+          : { kind: 'Bag', refId: r.id, name: r.name, expected: 1, compartment: r.comp, status: 'Present', note: r.s.n ? 'Contents: ' + plural(r.s.n, 'problem') + ' (see bag check)' : '' })
+        : { kind: 'Large', refId: r.id, name: r.name, expected: r.qty, compartment: r.comp, status: d.lines[r.ref].status, note: d.lines[r.ref].note });
+      enqueue({ kind: 'inventory', type: 'Full Rig', vehicleId: id, completedAt: new Date().toISOString(), notes: d.notes || '', lines });
+      dropDraft(m.key);
+      const k = lines.filter(l => l.status !== 'Present').length;
+      toast(k ? 'Rig check saved. ' + plural(k, 'problem') + ' — alert email will be sent.' : 'Rig check saved — everything present.');
+      keepScrollRender(draw);
+    };
+  };
+  window.scrollTo(0, 0);
+  draw();
+});
+
+route(/^comp\/([^/]+)\/([^/]+)$/, (vid, cid) => {
+  const v = st().vehicles.find(x => x.VehicleID === vid);
+  if (!v) { location.hash = '#/group'; return; }
+  const draw = () => {
+    const m = rigModel(vid);
+    const g = m.groups.find(x => x.c.CompartmentID === cid);
+    if (!g) { location.replace('#/vehicle/' + vid); return; }
+    const d = m.d;
+    const ropes = bagId => st().ropes.filter(r => r.BagID === bagId).length;
+    const contents = b => { const its = st().items.filter(i => i.BagID === b.BagID), h = its.filter(i => i.Kind === 'Harness').length, rp = ropes(b.BagID);
+      return [its.length - h && plural(its.length - h, 'item'), rp && plural(rp, 'rope'), h && plural(h, 'harness', 'harnesses')].filter(Boolean).join(' · ') || 'Nothing listed'; };
+    const names = {}; g.large.forEach(r => { names[r.ref] = r.name; });
+    setPage(g.c.Name, '<div class="small muted" style="margin:-4px 2px 10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span>' + esc(v.Name) + '</span>' + (cid !== NONE_COMP ? photoLink(g.c) : '') + '</div>' +
+      (g.bags.length ? '<div class="section-title">Bags</div><div class="small muted" style="margin:-4px 2px 8px">Open each bag and check what’s inside — a bag counts once its contents are checked.</div><div class="list">' + g.bags.map(r => {
+        const dr = S.drafts['bag:' + r.id], lp = m.lastMap[r.ref];
+        const state = r.missing ? '<span class="chip bad">Not here</span>' : r.checked ? (r.s.s === 'Deficient' ? '<span class="chip bad">✓ ' + plural(r.s.n, 'problem') + '</span>' : '<span class="chip good">✓ Checked</span>') : '';
+        return '<div class="li static bagrow' + (r.done ? ' isdone' : '') + '" id="row-' + esc(r.ref) + '"><a class="grow" style="color:inherit;text-decoration:none" href="#/bag/' + r.id + '"><div class="t">🎒 ' + esc(r.name) + '</div><div class="s">' + esc(contents(r.bag)) + '</div><div class="s">' +
+          (r.missing ? 'Marked not here' + (d.lines[r.ref].note ? ' — ' + esc(d.lines[r.ref].note) : '') : dr ? '<b>Check in progress</b>' : r.checked ? 'Contents checked ' + fmtDT(r.s.at) + ' · ' + esc(r.s.by) + (r.s.pending ? ' · waiting to upload' : '') : 'Tap to open and check contents' + (r.s.at ? ' · last ' + fmtDate(r.s.at) : '')) + '</div>' +
+          (lp ? '<div class="warn-tag">⚠ Last rig check: ' + esc(lp.status) + '</div>' : '') + '</a>' + state +
+          (r.checked ? '' : '<button type="button" class="btn small" data-nothere="' + esc(r.ref) + '">' + (r.missing ? 'Undo' : 'Not here') + '</button>') + '</div>';
+      }).join('') + '</div>' : '') +
+      (g.large.length ? '<div class="ck" style="margin-top:12px"><div class="ck-head"><span>Large equipment</span><button type="button" class="btn small" id="allLarge">All present</button></div>' +
+        g.large.map(r => ckRow(r.ref, esc(r.name) + (Number(r.qty) > 1 ? ' <span class="qty">× ' + esc(r.qty) + '</span>' : ''), 'Large equipment', d.lines[r.ref], m.lastMap[r.ref])).join('') + '</div>' : '') +
+      (g.rows.length ? '' : '<div class="empty card">Nothing is assigned to this compartment.</div>') +
+      '<div class="submitbar"><div class="inner"><div class="grow progress"><b>' + g.done + ' of ' + g.rows.length + '</b> checked here</div><a class="btn primary" href="#/vehicle/' + vid + '">' + (g.done === g.rows.length ? 'Done — compartments' : 'Compartments') + '</a></div></div>',
+    { back: '#/vehicle/' + vid, keepScroll: true });
+    const dd = () => draft(m.key);
+    if (g.large.length) {
+      const dl = dd();
+      wireChecklist(dl, names, () => { saveDrafts(); keepScrollRender(draw); }, null, m.lastMap);
+      $('#allLarge').onclick = () => { g.large.forEach(r => { if (!dl.lines[r.ref]) dl.lines[r.ref] = { status: 'Present', note: '' }; }); saveDrafts(); keepScrollRender(draw); };
+    }
+    onClick('[data-nothere]', async (e, b) => {
+      const x = dd(), ref = b.dataset.nothere;
+      if (x.lines[ref]) { delete x.lines[ref]; saveDrafts(); keepScrollRender(draw); return; }
+      const r = await formModal({ title: 'Bag not in this compartment', submit: 'Mark not here', fields: [{ name: 'note', label: 'Note (optional)', placeholder: 'e.g. Taken to the station for repair' }] });
+      if (!r) return;
+      x.lines[ref] = { status: 'Missing', note: r.note || '' }; saveDrafts(); keepScrollRender(draw);
+    });
+  };
+  window.scrollTo(0, 0);
+  draw();
 });
 
 /* ---------- bag check ---------- */
@@ -1170,7 +1299,7 @@ route(/^bag\/([^/]+)$/, (bagId, q) => {
         '<div class="ck">' + items.map(i => ckRow(i.ItemID, (i.Kind === 'Harness' ? '🧗 ' : '') + esc(i.Name) + (Number(i.Qty) > 1 ? ' <span class="qty">× ' + esc(i.Qty) + '</span>' : ''), i.Kind === 'Harness' && typeof harnessInfo === 'function' ? esc(harnessInfo(i)) : (i.Kind === 'Harness' ? esc([i.HarnessType && 'Class ' + i.HarnessType, i.Brand, i.Model, i.Serial && 'SN ' + i.Serial, i.MfgDate && 'MFG ' + fmtDate(i.MfgDate)].filter(Boolean).join(' · ')) : ''), d.lines[i.ItemID], lastMap[i.ItemID])).join('') + '</div>' : (ropes.length ? '' : '<div class="empty card">No equipment listed for this bag yet.</div>')) +
       (ropes.length ? '<div class="section-title">Ropes</div><div class="ck">' + ropes.map(r => ropeCard(r, d.ropes[r.RopeID] || {}, ropeTypes, lastMap[r.RopeID])).join('') + '</div>' : '') +
       '<label class="f"><span>Notes for this check (optional)</span><textarea id="ckNotes" rows="2">' + esc(d.notes) + '</textarea></label>' +
-      submitBar(done, items.length + ropes.length, 'Submit'), { back: '#/vehicle/' + bag.VehicleID, keepScroll: true });
+      submitBar(done, items.length + ropes.length, 'Submit'), { back: compHref(bag.VehicleID, comp ? comp.CompartmentID : ''), keepScroll: true });
     wireChecklist(d, names, () => keepScrollRender(draw), null, lastMap);
     wireRopes(d, () => keepScrollRender(draw));
     $('#ckNotes').oninput = e => { d.notes = e.target.value; saveDrafts(); };
@@ -1197,7 +1326,7 @@ route(/^bag\/([^/]+)$/, (bagId, q) => {
       dropDraft(key);
       const n = lines.filter(l => l.status !== 'Present').length;
       toast(n ? 'Saved. ' + plural(n, 'problem') + ' — alert email will be sent.' : 'Saved — everything present.');
-      location.hash = '#/vehicle/' + bag.VehicleID;
+      location.hash = compHref(bag.VehicleID, comp ? comp.CompartmentID : '');
     };
   };
   window.scrollTo(0, 0);
@@ -1234,56 +1363,8 @@ function wireRopes(d, rerender) {
   });
 }
 
-/* ---------- full rig check ---------- */
-route(/^rig\/([^/]+)$/, (vid) => {
-  const v = st().vehicles.find(x => x.VehicleID === vid);
-  if (!v) { location.hash = '#/group'; return; }
-  const key = 'rig:' + vid;
-  const d = draft(key);
-  const draw = () => {
-    const comps = vehComps(vid);
-    const bags = vehBags(vid);
-    const large = st().large.filter(l => l.VehicleID === vid);
-    const groups = comps.map(c => ({ c, rows: bags.filter(b => b.CompartmentID === c.CompartmentID).map(b => ({ ref: 'B:' + b.BagID, kind: 'Bag', id: b.BagID, name: b.Name, qty: 1 }))
-      .concat(large.filter(l => l.CompartmentID === c.CompartmentID).map(l => ({ ref: 'L:' + l.EquipID, kind: 'Large', id: l.EquipID, name: l.Name, qty: l.Qty }))) }));
-    const known = new Set(comps.map(c => c.CompartmentID));
-    const loose = bags.filter(b => !known.has(b.CompartmentID)).map(b => ({ ref: 'B:' + b.BagID, kind: 'Bag', id: b.BagID, name: b.Name, qty: 1 }))
-      .concat(large.filter(l => !known.has(l.CompartmentID)).map(l => ({ ref: 'L:' + l.EquipID, kind: 'Large', id: l.EquipID, name: l.Name, qty: l.Qty })));
-    if (loose.length) groups.push({ c: { CompartmentID: '_none', Name: 'No compartment assigned' }, rows: loose });
-    const all = groups.reduce((a, g) => a.concat(g.rows.map(r => Object.assign({ comp: g.c.Name }, r))), []);
-    const last = S.boot.lastChecks.rig[vid];
-    const lastMap = {}; (last ? last.problems : []).forEach(p => { lastMap[(p.kind === 'Bag' ? 'B:' : 'L:') + p.refId] = p; });
-    const names = {}; all.forEach(r => { names[r.ref] = r.name; });
-    const done = all.filter(r => d.lines[r.ref]).length;
-    setPage(v.Name + ' — rig check', '<div class="small muted" style="margin:-4px 2px 10px">' + (last ? 'Last full rig check ' + fmtDT(last.at) + ' by ' + esc(last.by) : 'No full rig check yet') + ' · bag contents are not checked here.</div>' +
-      (last && last.problems.length ? '<div class="lastfound"><b class="h">Last check found</b><ul>' + last.problems.map(p => '<li><b>' + esc(p.name) + '</b> (' + esc(p.compartment || '') + '): ' + esc(p.status) + (p.note ? ' — ' + esc(p.note) : '') + '</li>').join('') + '</ul></div>' : '') +
-      groups.map(g => '<div class="ck"><div class="ck-head"><span>' + esc(g.c.Name) + '</span>' + (g.rows.length ? '<button type="button" class="btn small" data-allc="' + g.c.CompartmentID + '">All present</button>' : '') + '</div>' +
-        (g.rows.length ? g.rows.map(r => ckRow(r.ref, (r.kind === 'Bag' ? '🎒 ' : '') + esc(r.name) + (Number(r.qty) > 1 ? ' <span class="qty">× ' + esc(r.qty) + '</span>' : ''), r.kind === 'Bag' ? 'Bag' : 'Large equipment', d.lines[r.ref], lastMap[r.ref])).join('') : '<div class="empty">Nothing assigned here.</div>') + '</div>').join('') +
-      (all.length ? '' : '<div class="empty card">Nothing is assigned to this vehicle yet.</div>') +
-      '<label class="f"><span>Notes for this check (optional)</span><textarea id="ckNotes" rows="2">' + esc(d.notes) + '</textarea></label>' +
-      submitBar(done, all.length, 'Submit'), { back: '#/vehicle/' + vid, keepScroll: true });
-    wireChecklist(d, names, () => keepScrollRender(draw), null, lastMap);
-    $('#ckNotes').oninput = e => { d.notes = e.target.value; saveDrafts(); };
-    onClick('[data-allc]', (e, b) => {
-      const g = groups.find(x => x.c.CompartmentID === b.dataset.allc);
-      g.rows.forEach(r => { if (!d.lines[r.ref]) d.lines[r.ref] = { status: 'Present', note: '' }; });
-      saveDrafts(); keepScrollRender(draw);
-    });
-    $('#submitBtn').onclick = () => {
-      const miss = all.filter(r => !d.lines[r.ref]);
-      if (!all.length) { toast('Nothing to check on this vehicle.', 'bad'); return; }
-      if (miss.length) { toast(plural(miss.length, 'item') + ' not marked yet.', 'bad'); const el = $('#row-' + CSS.escape(miss[0].ref)); if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); } return; }
-      const lines = all.map(r => ({ kind: r.kind, refId: r.id, name: r.name, expected: r.qty, compartment: r.comp, status: d.lines[r.ref].status, note: d.lines[r.ref].note }));
-      enqueue({ kind: 'inventory', type: 'Full Rig', vehicleId: vid, completedAt: new Date().toISOString(), notes: d.notes, lines });
-      dropDraft(key);
-      const n = lines.filter(l => l.status !== 'Present').length;
-      toast(n ? 'Saved. ' + plural(n, 'problem') + ' — alert email will be sent.' : 'Saved — everything present.');
-      location.hash = '#/vehicle/' + vid;
-    };
-  };
-  window.scrollTo(0, 0);
-  draw();
-});
+/* Old full-rig-check links now go to the vehicle's compartment list. */
+route(/^rig\/([^/]+)$/, (vid) => { location.replace('#/vehicle/' + vid); });
 
 /* =====================================================================
  *  Scan labels

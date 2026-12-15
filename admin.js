@@ -278,7 +278,8 @@ route(/^admin\/vehicle\/([^/]+)$/, (id) => {
   const compName = cid => (comps.find(c => c.CompartmentID === cid) || {}).Name || '<i>no compartment</i>';
   setPage(v.Name, '<div class="btns" style="margin-bottom:12px"><button class="btn" id="editVeh">Edit / move</button><a class="btn" href="#/admin/labels?scope=vehicle&id=' + id + '">Print labels</a><button class="btn danger" id="rmVeh">Remove</button></div>' +
     '<div class="section-title">Compartments (walk-around order) <span><button class="btn small" id="bulkComp">Bulk add</button> <button class="btn small" id="addComp">+ Add</button></span></div><div class="list" data-sort-table="Compartments">' +
-    comps.map(c => '<div class="li static"><button class="linkbtn grow" style="text-align:left;color:inherit" data-comp="' + c.CompartmentID + '"><div class="t">' + esc(c.Name) + '</div><div class="s">' + plural(bags.filter(b => b.CompartmentID === c.CompartmentID).length, 'bag') + ' · ' + plural(large.filter(l => l.CompartmentID === c.CompartmentID).length, 'large item') + '</div></button>' + orderBtns('Compartments', c.CompartmentID) + '</div>').join('') +
+    comps.map(c => '<div class="li static"><button class="linkbtn grow" style="text-align:left;color:inherit" data-comp="' + c.CompartmentID + '"><div class="t">' + esc(c.Name) + '</div><div class="s">' + plural(bags.filter(b => b.CompartmentID === c.CompartmentID).length, 'bag') + ' · ' + plural(large.filter(l => l.CompartmentID === c.CompartmentID).length, 'large item') + (compPhotoList(c).length ? ' · 📷 ' + compPhotoList(c).length : '') + '</div></button>' +
+      '<a class="btn small" href="#/admin/comp/' + c.CompartmentID + '" title="Photos">📷</a>' + orderBtns('Compartments', c.CompartmentID) + '</div>').join('') +
     (comps.length ? '' : '<div class="empty">No compartments. Bulk add them in the order you walk around the rig (D1, D2, Rear, P1…).</div>') + '</div>' +
     '<div class="section-title">Bags <button class="btn small" id="addBag">+ Bag</button></div><div class="list">' +
     bags.map(b => '<a class="li" href="#/admin/bag/' + b.BagID + '"><div class="grow"><div class="t">' + esc(b.Name) + '</div><div class="s">' + compName(b.CompartmentID) + ' · ' + plural(st().items.filter(i => i.BagID === b.BagID).length, 'item') + ' · ' + plural(st().ropes.filter(r => r.BagID === b.BagID).length, 'rope') + '</div></div><span class="chev">›</span></a>').join('') +
@@ -296,8 +297,9 @@ route(/^admin\/vehicle\/([^/]+)$/, (id) => {
   $('#bulkComp').onclick = () => bulkPrompt('Add compartments', 'In walk-around order, e.g.<br>D1<br>D2<br>Rear bay', 'Compartments', 'VehicleID', id);
   onClick('[data-comp]', async (e, b) => {
     const c = comps.find(x => x.CompartmentID === b.dataset.comp);
-    const r = await formModal({ title: 'Compartment', values: c, fields: [{ name: 'Name', label: 'Name', required: true }], actions: [{ label: 'Remove compartment', value: 'remove', danger: true }] });
+    const r = await formModal({ title: 'Compartment', values: c, fields: [{ name: 'Name', label: 'Name', required: true }], actions: [{ label: 'Photos (' + compPhotoList(c).length + ')', value: 'photos' }, { label: 'Remove compartment', value: 'remove', danger: true }] });
     if (!r) return;
+    if (r._action === 'photos') { location.hash = '#/admin/comp/' + c.CompartmentID; return; }
     if (r._action === 'remove') { if (await removeRec('Compartments', c.CompartmentID, c.Name)) render(); return; }
     if (await saveRec('Compartments', { CompartmentID: c.CompartmentID, Name: r.Name })) render();
   });
@@ -1354,3 +1356,48 @@ async function harnessForm(h, bagId) {
   if (!r || r._action) return r;
   return Object.assign(r, { Brand: picked ? picked.Brand : '', Model: picked ? picked.Model : '' });
 }
+
+
+/* ---------- Compartment photos (admins and Equipment leads) ---------- */
+/** Shrinks a photo on the phone before upload (longest side 1600 px, JPEG) — a few hundred KB instead of several MB. */
+async function shrinkPhoto(file, max, q) {
+  max = max || 1600; q = q || 0.82;
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('That file isn’t a photo the app can read.')); i.src = url; });
+    const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+    const cv = document.createElement('canvas'); cv.width = Math.round(img.naturalWidth * k); cv.height = Math.round(img.naturalHeight * k);
+    cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+    return cv.toDataURL('image/jpeg', q).split(',')[1];
+  } finally { URL.revokeObjectURL(url); }
+}
+route(/^admin\/comp\/([^/]+)$/, (id) => {
+  if (!gearGuard()) return;
+  const c = st().compartments.find(x => x.CompartmentID === id);
+  if (!c) { location.replace('#/admin'); return; }
+  const v = st().vehicles.find(x => x.VehicleID === c.VehicleID) || {};
+  const list = compPhotoList(c);
+  const setPhotos = photos => { mergeLocal('Compartments', { CompartmentID: id, Photos: JSON.stringify(photos) }); };
+  setPage(c.Name + ' photos', '<p class="small muted" style="margin-top:0">' + esc(v.Name || '') + ' · ' + esc(c.Name) + '. Photos are kept in Google Drive and only load when someone taps 📷, so they don’t make the app bigger or slower. Members see them on the vehicle page and in the full rig check.</p>' +
+    '<label class="btn primary block" style="text-align:center">+ Add photo<input type="file" id="cpFile" accept="image/*" style="display:none"></label>' +
+    '<div class="list" style="margin-top:12px">' + list.map((p, i) => '<div class="li static"><div class="grow"><div class="t">' + esc(p.c || 'Photo ' + (i + 1)) + '</div><div class="s">Added ' + fmtDate(p.at) + (p.by ? ' by ' + esc(p.by) : '') + '</div></div>' +
+      '<button class="btn small" data-photos="' + esc(id) + '" data-start="' + i + '">View</button><button class="btn small danger" data-rmphoto="' + esc(p.f) + '">Remove</button></div>').join('') +
+    (list.length ? '' : '<div class="empty">No photos yet. Add one of the open compartment so people can see where everything goes.</div>') + '</div>',
+  { back: '#/admin/vehicle/' + c.VehicleID, noVersion: true });
+  $('#cpFile').onchange = async e => {
+    const f = e.target.files[0]; e.target.value = '';
+    if (!f || !needOnline()) return;
+    const meta = await formModal({ title: 'Add photo', submit: 'Upload', fields: [{ name: 'caption', label: 'Caption (optional)', placeholder: 'e.g. Door open, top shelf' }] });
+    if (!meta) return;
+    toast('Uploading…');
+    try {
+      const data = await shrinkPhoto(f);
+      const r = await api('photoAdd', { compartmentId: id, data, mime: 'image/jpeg', caption: meta.caption }, { timeout: 120000 });
+      setPhotos(r.photos); toast('Photo added.'); render();
+    } catch (err) { toast(err.message, 'bad'); }
+  };
+  onClick('[data-rmphoto]', async (e, b) => {
+    if (!(await confirmBox('Remove this photo? It’s moved to the Drive trash.', 'Remove', true)) || !needOnline()) return;
+    try { const r = await api('photoRemove', { compartmentId: id, fileId: b.dataset.rmphoto }); setPhotos(r.photos); toast('Removed.'); render(); } catch (err) { toast(err.message, 'bad'); }
+  });
+});
