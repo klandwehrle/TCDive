@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.22.2';
+const APP_BUILD = '1.22.3';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -1291,6 +1291,7 @@ route(/^comp\/([^/]+)\/([^/]+)$/, (vid, cid) => {
 function boatChecks(v) {
   const c = [{ id: 'inflation', name: 'Inflation', q: 'Inflation', opts: [['OK', 'Good', 'good'], ['Low', 'Low — needs air', 'warn'], ['Damaged', 'Damaged / leaking', 'bad']] }];
   if (v.BoatType === 'Power') {
+    c.push({ id: 'tires', name: 'Tire inflation', q: 'Tire inflation', opts: [['OK', 'Good', 'good'], ['Low', 'Low — needs air', 'warn'], ['Damaged', 'Flat / damaged', 'bad']] });
     c.push({ id: 'fuel', name: 'Fuel', q: 'Fuel', opts: [['OK', 'Full / enough', 'good'], ['Low', 'Needs fuel', 'warn']] });
     c.push({ id: 'oil', name: 'Oil', q: 'Oil', opts: [['OK', 'OK', 'good'], ['Low', 'Needs oil', 'warn']] });
     if (v.Battery === 'Yes') c.push({ id: 'battery', name: 'Battery', q: 'Battery', opts: [['OK', 'Charged', 'good'], ['Tender', 'On battery tender', 'good'], ['Low', 'Needs charge', 'warn']] });
