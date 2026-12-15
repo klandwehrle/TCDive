@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.22.1';
+const APP_BUILD = '1.22.2';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -1293,7 +1293,7 @@ function boatChecks(v) {
   if (v.BoatType === 'Power') {
     c.push({ id: 'fuel', name: 'Fuel', q: 'Fuel', opts: [['OK', 'Full / enough', 'good'], ['Low', 'Needs fuel', 'warn']] });
     c.push({ id: 'oil', name: 'Oil', q: 'Oil', opts: [['OK', 'OK', 'good'], ['Low', 'Needs oil', 'warn']] });
-    if (v.Battery === 'Yes') c.push({ id: 'battery', name: 'Battery', q: 'Battery', opts: [['OK', 'Charged', 'good'], ['Low', 'Needs charge', 'warn']] });
+    if (v.Battery === 'Yes') c.push({ id: 'battery', name: 'Battery', q: 'Battery', opts: [['OK', 'Charged', 'good'], ['Tender', 'On battery tender', 'good'], ['Low', 'Needs charge', 'warn']] });
   }
   return c;
 }
@@ -1317,7 +1317,7 @@ route(/^boat\/([^/]+)$/, (id) => {
         const x = d.checks[c.id] || {}, lp = lastMap['C:' + c.id];
         return '<div class="rope" id="chk-' + c.id + '"><div class="ck-name">' + esc(c.q) + '</div>' + (lp ? '<div class="warn-tag">⚠ Last check: ' + esc(lp.status) + (lp.note ? ' — ' + esc(lp.note) : '') + '</div>' : '') +
           '<div class="q"><div class="seg" data-bchk="' + c.id + '">' + c.opts.map(o => '<button type="button" data-v="' + o[0] + '" class="' + o[2] + (x.v === o[0] ? ' on' : '') + '">' + esc(o[1]) + '</button>').join('') + '</div></div>' +
-          (x.v && x.v !== 'OK' ? '<label class="f q"><span>' + (x.v === 'Damaged' ? 'Describe the damage *' : 'Note (optional)') + '</span><input type="text" data-bnote="' + c.id + '" value="' + esc(x.note || '') + '"></label>' : '') + '</div>';
+          (x.v && x.v !== 'OK' && x.v !== 'Tender' ? '<label class="f q"><span>' + (x.v === 'Damaged' ? 'Describe the damage *' : 'Note (optional)') + '</span><input type="text" data-bnote="' + c.id + '" value="' + esc(x.note || '') + '"></label>' : '') + '</div>';
       }).join('') + '</div>' +
       '<div class="section-title">Equipment in the boat</div>' +
       (equip.length ? '<div class="row" style="margin-bottom:8px"><div class="grow small muted">Tap = present · ⋯ = missing / damaged</div><button class="btn small" id="allBtn">Check all</button></div><div class="ck">' +
@@ -1328,7 +1328,7 @@ route(/^boat\/([^/]+)$/, (id) => {
     wireChecklist(d, names, () => keepScrollRender(draw), null, lastMap);
     $$('[data-bchk] button').forEach(b => b.onclick = () => {
       const cid = b.parentElement.dataset.bchk, x = d.checks[cid] || (d.checks[cid] = {});
-      x.v = x.v === b.dataset.v ? '' : b.dataset.v; if (x.v === 'OK' || !x.v) x.note = '';
+      x.v = x.v === b.dataset.v ? '' : b.dataset.v; if (x.v === 'OK' || x.v === 'Tender' || !x.v) x.note = '';
       saveDrafts(); keepScrollRender(draw);
       if (x.v === 'Damaged') { const n = $('[data-bnote="' + cid + '"]'); if (n) n.focus(); }
     });
@@ -1346,8 +1346,8 @@ route(/^boat\/([^/]+)$/, (id) => {
       }
       const lines = checks.map(c => {
         const x = d.checks[c.id], label = (c.opts.find(o => o[0] === x.v) || [])[1] || '';
-        return { kind: 'Check', refId: c.id, name: c.name, expected: '', compartment: '', status: x.v === 'OK' ? 'Present' : x.v === 'Damaged' ? 'Damaged' : 'Needs attention',
-          note: x.v === 'OK' ? '' : [x.v === 'Damaged' ? '' : label, (x.note || '').trim()].filter(Boolean).join(' — ') };
+        return { kind: 'Check', refId: c.id, name: c.name, expected: '', compartment: '', status: x.v === 'OK' || x.v === 'Tender' ? 'Present' : x.v === 'Damaged' ? 'Damaged' : 'Needs attention',
+          note: x.v === 'OK' ? '' : x.v === 'Tender' ? 'On battery tender' : [x.v === 'Damaged' ? '' : label, (x.note || '').trim()].filter(Boolean).join(' — ') };
       }).concat(equip.map(l => ({ kind: 'Large', refId: l.EquipID, name: l.Name, expected: l.Qty, compartment: '', status: d.lines['L:' + l.EquipID].status, note: d.lines['L:' + l.EquipID].note })));
       enqueue({ kind: 'inventory', type: 'Boat', vehicleId: id, completedAt: new Date().toISOString(), notes: d.notes, lines });
       dropDraft(key);
