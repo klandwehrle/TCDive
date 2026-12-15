@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.19.1';
+const APP_BUILD = '1.20';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -546,6 +546,7 @@ route(/^$/, () => {
     '<a class="tile" href="#/docs"><span class="ico">📄</span><b>Documents</b><span class="sub">' + plural((S.boot.documents || []).length, 'PDF') + ' · SOPs, manuals</span></a>' +
     '<a class="tile" href="#/offline" id="offTile"><span class="ico">📥</span><b>Offline status</b><span class="sub" data-dlstatus></span></a>' +
     '<a class="tile wide" href="#/scan"><span class="ico">▦</span><div><b>Scan a bag or rope label</b><div class="sub muted small">Opens that bag’s inventory</div></div></a>' +
+    (!u.isAdmin && typeof isEquipLead === 'function' && isEquipLead() ? '<a class="tile" href="#/admin"><span class="ico">🧰</span><b>Manage group gear</b><span class="sub">Vehicles, bags, equipment, ropes</span></a>' : '') +
     (u.isAdmin ? '<a class="tile" href="#/team"><span class="ico">🎽</span><b>Team gear</b><span class="sub">' + (() => {
       const tm = S.team || store.get('team'); if (!tm) return 'Spare gear by agency · issue &amp; returns';
       const y = String(new Date().getFullYear()), due = tm.items.filter(t => t.status === 'In stock' && String(t.lastInspected || '').slice(0, 4) !== y).length;

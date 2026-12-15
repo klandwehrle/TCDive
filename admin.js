@@ -47,6 +47,16 @@ function adminGuard() {
   if (!isAdmin()) { setPage('Admin', '<div class="err-msg">Admins only.</div><a class="btn block" href="#/">Home</a>'); return false; }
   return true;
 }
+/** Admins, plus anyone listed in the Equipment category (Admin → Evaluators), can manage group gear. */
+function isEquipLead() {
+  if (isAdmin()) return true;
+  const c = leadCats().find(x => x.kind === 'Equipment'); if (!c) return false;
+  return ((S.boot && S.boot.evaluators) || []).some(e => e.email === me().email && (e.cats || []).some(n => n.toLowerCase() === c.name.toLowerCase()));
+}
+function gearGuard() {
+  if (!isEquipLead()) { setPage('Group gear', '<div class="err-msg">Only admins and Equipment leads can change group gear.</div><a class="btn block" href="#/">Home</a>'); return false; }
+  return true;
+}
 const agencyOpts = () => st().agencies.map(a => [a.AgencyID, a.Name]);
 const vehicleOpts = () => st().vehicles.map(v => {
   const a = st().agencies.find(x => x.AgencyID === v.AgencyID);
@@ -204,8 +214,15 @@ async function bulkPrompt(title, help, table, parentField, parentId, extra) {
  *  Admin home
  * ===================================================================== */
 route(/^admin$/, () => {
-  if (!adminGuard()) return;
+  if (!gearGuard()) return;
   const ags = st().agencies;
+  if (!isAdmin()) { // Equipment lead: group gear only
+    setPage('Group gear', '<p class="small muted" style="margin-top:0">You’re an Equipment lead: add and edit vehicles, compartments, bags, equipment, ropes and harnesses.</p><div class="list">' +
+      ags.map(a => '<a class="li" href="#/admin/agency/' + a.AgencyID + '"><div class="grow"><div class="t">' + esc(a.Name) + '</div><div class="s">' + plural(st().vehicles.filter(v => v.AgencyID === a.AgencyID).length, 'vehicle') + '</div></div><span class="chev">›</span></a>').join('') +
+      (ags.length ? '' : '<div class="empty">No agencies yet — an admin adds those.</div>') + '</div>' +
+      '<div class="list" style="margin-top:12px"><a class="li" href="#/admin/labels"><div class="grow"><div class="t">Print barcode labels</div><div class="s">QR labels for bags and ropes</div></div><span class="chev">›</span></a></div>', { back: '#/', refreshable: true });
+    return;
+  }
   setPage('Admin', '<div class="section-title">Group gear <button class="btn small" id="addAg">+ Agency</button></div><div class="list">' +
     ags.map(a => '<a class="li" href="#/admin/agency/' + a.AgencyID + '"><div class="grow"><div class="t">' + esc(a.Name) + '</div><div class="s">' + plural(st().vehicles.filter(v => v.AgencyID === a.AgencyID).length, 'vehicle') + '</div></div><span class="chev">›</span></a>').join('') +
     (ags.length ? '' : '<div class="empty">Add your agency first (e.g. LFD, TCSO, or Dive Team), then its vehicles.</div>') + '</div>' +
@@ -229,22 +246,22 @@ route(/^admin$/, () => {
 });
 
 route(/^admin\/agency\/([^/]+)$/, async (id) => {
-  if (!adminGuard()) return;
+  if (!gearGuard()) return;
   const a = st().agencies.find(x => x.AgencyID === id);
   if (!a) { location.hash = '#/admin'; return; }
   const vs = st().vehicles.filter(v => v.AgencyID === id);
-  setPage(a.Name, '<div class="btns" style="margin-bottom:12px"><button class="btn" id="renAg">Rename</button><button class="btn danger" id="rmAg">Remove agency</button></div>' +
+  setPage(a.Name, (isAdmin() ? '<div class="btns" style="margin-bottom:12px"><button class="btn" id="renAg">Rename</button><button class="btn danger" id="rmAg">Remove agency</button></div>' : '') +
     '<div class="section-title">Vehicles &amp; storage locations <button class="btn small" id="addVeh">+ Vehicle</button></div><div class="list" data-sort-table="Vehicles">' +
     vs.map(v => '<div class="li static"><a class="grow" style="text-decoration:none;color:inherit" href="#/admin/vehicle/' + v.VehicleID + '"><div class="t">' + esc(v.Name) + '</div><div class="s">' + plural(vehBags(v.VehicleID).length, 'bag') + ' · ' + plural(vehComps(v.VehicleID).length, 'compartment') + '</div></a>' + orderBtns('Vehicles', v.VehicleID) + '</div>').join('') +
     (vs.length ? '' : '<div class="empty">No vehicles yet. A dive locker or trailer can be added as a “vehicle” too.</div>') + '</div>' +
-    '<div class="card small" id="alertWho">Checking who gets alert emails…</div>', { back: '#/admin' });
-  $('#renAg').onclick = async () => { const v = await formModal({ title: 'Rename agency', values: a, fields: [{ name: 'Name', label: 'Name', required: true }] }); if (v && await saveRec('Agencies', { AgencyID: id, Name: v.Name })) render(); };
-  $('#rmAg').onclick = async () => { if (await removeRec('Agencies', id, a.Name)) location.hash = '#/admin'; };
+    (isAdmin() ? '<div class="card small" id="alertWho">Checking who gets alert emails…</div>' : ''), { back: '#/admin' });
+  if ($('#renAg')) $('#renAg').onclick = async () => { const v = await formModal({ title: 'Rename agency', values: a, fields: [{ name: 'Name', label: 'Name', required: true }] }); if (v && await saveRec('Agencies', { AgencyID: id, Name: v.Name })) render(); };
+  if ($('#rmAg')) $('#rmAg').onclick = async () => { if (await removeRec('Agencies', id, a.Name)) location.hash = '#/admin'; };
   $('#addVeh').onclick = async () => {
     const v = await formModal({ title: 'Add vehicle', submit: 'Add', fields: [{ name: 'Name', label: 'Vehicle or location name', required: true, placeholder: 'e.g. Dive 31, Dive trailer, Dive locker' }, { name: 'Notes', label: 'Notes', type: 'textarea', rows: 2 }] });
     if (v) { const r = await saveRec('Vehicles', Object.assign({ AgencyID: id }, v), 'Vehicle added.'); if (r) location.hash = '#/admin/vehicle/' + r.VehicleID; }
   };
-  try {
+  if (isAdmin()) try {
     const r = await api('adminSettings');
     const leads = r.admins.filter(x => x.role === 'Lead' && (String(x.agency).toLowerCase() === a.Name.toLowerCase() || String(x.agency).toLowerCase() === 'all'));
     const box = $('#alertWho'); if (!box) return;
@@ -254,7 +271,7 @@ route(/^admin\/agency\/([^/]+)$/, async (id) => {
 });
 
 route(/^admin\/vehicle\/([^/]+)$/, (id) => {
-  if (!adminGuard()) return;
+  if (!gearGuard()) return;
   const v = st().vehicles.find(x => x.VehicleID === id);
   if (!v) { location.hash = '#/admin'; return; }
   const comps = vehComps(id), bags = vehBags(id), large = st().large.filter(l => l.VehicleID === id);
@@ -312,7 +329,7 @@ function ropeFields() {
 }
 
 route(/^admin\/bag\/([^/]+)$/, (id) => {
-  if (!adminGuard()) return;
+  if (!gearGuard()) return;
   const b = st().bags.find(x => x.BagID === id);
   if (!b) { location.hash = '#/admin'; return; }
   const v = st().vehicles.find(x => x.VehicleID === b.VehicleID) || {};
@@ -608,7 +625,7 @@ route(/^admin\/settings$/, async () => {
 
 /* ---------- labels ---------- */
 route(/^admin\/labels$/, (q) => {
-  if (!adminGuard()) return;
+  if (!gearGuard()) return;
   const opt = { scope: q.scope || 'vehicle', id: q.id || '', bags: q.bags !== '0', ropes: q.ropes !== '0', size: q.size || 's2' };
   const base = appBase();
   const draw = () => {
@@ -900,7 +917,8 @@ function applyLeadData(d) {
   saveBoot();
 }
 const catEvaluators = name => ((S.boot && S.boot.evaluators) || []).filter(e => (e.cats || []).some(c => c.toLowerCase() === name.toLowerCase()));
-const catKindLabel = k => k === 'Cylinders' ? 'Logs hydro tests and visual inspections' : k === 'Evaluations' ? 'Gives skills evaluations' : 'Lead position';
+const catKindLabel = k => k === 'Cylinders' ? 'Logs hydro tests and visual inspections' : k === 'Evaluations' ? 'Gives skills evaluations'
+  : k === 'Equipment' ? 'Adds and edits vehicles, bags, equipment, ropes and harnesses (no other admin access)' : 'Lead position';
 
 route(/^admin\/evaluators$/, () => {
   if (!adminGuard()) return;
@@ -925,7 +943,8 @@ route(/^admin\/evaluators\/([^/]+)$/, (id) => {
   if (!c) { location.replace('#/admin/evaluators'); return; }
   const list = catEvaluators(c.name);
   const forms = c.kind === 'Evaluations' ? evalForms().filter(f => (f.category || '').toLowerCase() === c.name.toLowerCase()) : [];
-  const none = c.kind === 'Cylinders' ? 'Nobody is listed, so right now <b>any member</b> can log tank tests. Add someone to limit it to the people listed.'
+  const none = c.kind === 'Equipment' ? 'Nobody is listed yet. Admins can always manage group gear; people added here can too, without other admin access.'
+    : c.kind === 'Cylinders' ? 'Nobody is listed, so right now <b>any member</b> can log tank tests. Add someone to limit it to the people listed.'
     : c.kind === 'Evaluations' ? 'Nobody is listed, so right now <b>any admin</b> can give these evaluations. Add someone to limit it to the people listed.' : 'Nobody is listed yet.';
   setPage(c.name, '<div class="card small"><b>' + catKindLabel(c.kind) + '</b>' + (forms.length ? '<div class="muted">Forms: ' + forms.map(f => esc(f.title)).join(', ') + '</div>' : '') +
     (c.kind === 'Cylinders' ? '<div class="muted">Only the people listed can log hydro and visual results. Everyone can still view the cylinders.</div>' : '') + '</div>' +
@@ -936,7 +955,7 @@ route(/^admin\/evaluators\/([^/]+)$/, (id) => {
         '<button class="btn small" data-edit="' + esc(e.email) + '">Edit</button><button class="btn small danger" data-rm="' + esc(e.email) + '">Remove</button></div>';
     }).join('') + '</div>' : '<div class="lastfound">' + none + '</div>') +
     '<button class="btn primary block" id="evAdd">+ Add evaluator</button>' +
-    '<div class="btns" style="margin-top:14px"><button class="btn" id="lcRename">Rename category</button>' + (c.kind === 'Cylinders' ? '' : '<button class="btn danger" id="lcRemove">Remove category</button>') + '</div>',
+    '<div class="btns" style="margin-top:14px"><button class="btn" id="lcRename">Rename category</button>' + (c.kind === 'Cylinders' || c.kind === 'Equipment' ? '' : '<button class="btn danger" id="lcRemove">Remove category</button>') + '</div>',
   { back: '#/admin/evaluators' });
   const save = async (email, cats, msg) => {
     if (!needOnline()) return;
