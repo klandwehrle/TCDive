@@ -298,8 +298,16 @@ route(/^admin\/vehicle\/([^/]+)$/, (id) => {
     (large.length ? '' : '<div class="empty">Tanks, Stokes basket, boat motor, tripod… anything stored loose on the rig.</div>') + '</div>', { back: '#/admin/agency/' + v.AgencyID });
 
   $('#editVeh').onclick = async () => {
-    const r = await formModal({ title: 'Edit vehicle', values: v, fields: [{ name: 'Name', label: 'Name', required: true }, { name: 'AgencyID', label: 'Agency', type: 'select', options: agencyOpts() }, { name: 'Notes', label: 'Notes', type: 'textarea', rows: 2 }] });
-    if (r && await saveRec('Vehicles', Object.assign({ VehicleID: id }, r))) render();
+    const r = await formModal({ title: 'Edit vehicle', values: v, fields: [{ name: 'Name', label: 'Name', required: true }, { name: 'AgencyID', label: 'Agency', type: 'select', options: agencyOpts() }, { name: 'Notes', label: 'Notes', type: 'textarea', rows: 2 }],
+      actions: [{ label: '🚤 This is a boat', value: 'boat' }] });
+    if (!r) return;
+    if (r._action === 'boat') {
+      if (bags.length || comps.length) { toast('Move or remove its ' + [comps.length && plural(comps.length, 'compartment'), bags.length && plural(bags.length, 'bag')].filter(Boolean).join(' and ') + ' first — a boat keeps a simple equipment list.', 'bad'); return; }
+      const b = await boatForm(Object.assign({}, v, { BoatType: '' }));
+      if (b && !b._action && await saveRec('Vehicles', Object.assign({ VehicleID: id, Kind: 'Boat' }, b), 'Changed to a boat.')) location.hash = '#/admin/boat/' + id;
+      return;
+    }
+    if (await saveRec('Vehicles', Object.assign({ VehicleID: id }, r))) render();
   };
   $('#rmVeh').onclick = async () => { if (await removeRec('Vehicles', id, v.Name)) location.hash = '#/admin/agency/' + v.AgencyID; };
   $('#addComp').onclick = async () => { const r = await formModal({ title: 'Add compartment', submit: 'Add', fields: [{ name: 'Name', label: 'Compartment', required: true, placeholder: 'e.g. D1, Rear bay, Roof box' }] }); if (r && await saveRec('Compartments', { VehicleID: id, Name: r.Name })) render(); };
@@ -1417,7 +1425,7 @@ route(/^admin\/comp\/([^/]+)$/, (id) => {
 async function boatForm(v, agencyId) {
   let picked = null;
   const val = v || { BoatType: '', AgencyID: agencyId || '', Battery: '' };
-  const r = await formModal({ title: v ? 'Edit boat' : 'Add boat', submit: v ? 'Save' : 'Add', values: val,
+  const r = await formModal({ title: v ? (isBoat(v) ? 'Edit boat' : 'Boat details') : 'Add boat', submit: v ? 'Save' : 'Add', values: val,
     fields: [{ name: 'Name', label: 'Boat name', required: true, placeholder: 'e.g. Boat 1, Zodiac, Rescue raft' },
       { name: 'BoatType', label: 'Paddle or power', type: 'select', required: true, options: [['', '— choose —'], ['Paddle', 'Paddle boat'], ['Power', 'Power boat']] },
       { name: 'AgencyID', label: 'Owner', type: 'select', required: true, options: [['', '— choose —']].concat(agencyOpts()) },
@@ -1427,7 +1435,7 @@ async function boatForm(v, agencyId) {
         '<label class="f"><span>Motor size *</span><input name="MotorSize" type="text" value="' + esc(val.MotorSize || '') + '" placeholder="e.g. 25 HP"></label>' +
         '<label class="f"><span>Battery *</span><select name="Battery"><option value="">— choose —</option><option value="Yes"' + (val.Battery === 'Yes' ? ' selected' : '') + '>Yes — has a battery</option><option value="No"' + (val.Battery === 'No' ? ' selected' : '') + '>No battery</option></select></label></div>' },
       { name: 'Notes', label: 'Notes', type: 'textarea', rows: 2 }],
-    actions: v ? [{ label: 'Remove boat', value: 'remove', danger: true }] : [],
+    actions: v && isBoat(v) ? [{ label: 'Remove boat', value: 'remove', danger: true }] : [],
     onOpen: form => {
       wireBrandItem(form, 'Boat');
       const mb = form.elements.MotorBrand;
