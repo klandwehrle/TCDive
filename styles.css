@@ -338,3 +338,6 @@ table.cg td button { white-space: normal; line-height: 1.2; }
 
 .bagfind { margin-bottom: 12px; }
 .bagfind input[type=search] { margin: 0; }
+
+.itemhit .loc { display: flex; align-items: center; gap: 4px; padding: 7px 0 2px; color: inherit; text-decoration: none; font-size: 14px; border-top: 1px dashed var(--line, #dde3ea); margin-top: 6px; }
+.itemhit .loc .chev { margin-left: auto; }

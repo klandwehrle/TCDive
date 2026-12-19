@@ -1,7 +1,7 @@
 /* Dive Team Inventory — phone app (core, member screens, sync) */
 'use strict';
 
-const APP_BUILD = '1.23';
+const APP_BUILD = '1.24';
 const CFG = window.APP_CONFIG || {};
 
 /* ---------- small helpers ---------- */
@@ -1149,9 +1149,9 @@ function bagStatus(bagId) {
   return { s: lc.problems.length ? 'Deficient' : 'Good', at: lc.at, by: lc.by, pending: lc.pending, n: lc.problems.length };
 }
 
-/* ---------- Find one bag: search by name / vehicle / compartment / what's inside, or scan its label ---------- */
+/* ---------- Find an item (where it is: vehicle › compartment › bag) or a bag; or scan a bag label ---------- */
 function bagFinderHtml(agencyId) {
-  return '<div class="bagfind"><div class="row" style="gap:8px"><input type="search" id="bagSearch" class="grow" placeholder="Find a bag or item…" autocomplete="off">' +
+  return '<div class="bagfind"><div class="row" style="gap:8px"><input type="search" id="bagSearch" class="grow" placeholder="Find an item or bag…" autocomplete="off">' +
     '<a class="btn" href="#/scan" title="Scan a bag label">📷 Scan</a></div><div id="bagHits"' + (agencyId ? ' data-ag="' + esc(agencyId) + '"' : '') + '></div></div>';
 }
 function wireBagFinder(onEmpty) {
@@ -1160,33 +1160,67 @@ function wireBagFinder(onEmpty) {
   const vehs = {}; st().vehicles.forEach(v => { vehs[v.VehicleID] = v; });
   const comps = {}; st().compartments.forEach(c => { comps[c.CompartmentID] = c; });
   const ags = {}; st().agencies.forEach(a => { ags[a.AgencyID] = a; });
+  const bags = {}; st().bags.forEach(b => { bags[b.BagID] = b; });
+  const multiAg = st().agencies.length > 1 && !ag;
+  // every place an item lives: vehicle (or boat) › compartment › bag
+  const places = () => {
+    const out2 = [];
+    const add = (name, qty, v, c, b, href, extra) => { if (!v || !v.VehicleID || (ag && v.AgencyID !== ag)) return; out2.push({ name: String(name || '').trim(), qty: Number(qty) || 1, v, c: c || {}, b: b || null, href, extra: extra || '' }); };
+    st().items.forEach(i => { const b = bags[i.BagID]; if (!b) return; add(i.Name, i.Qty, vehs[b.VehicleID], comps[b.CompartmentID], b, '#/bag/' + b.BagID, i.Kind === 'Harness' ? 'harness' : ''); });
+    st().ropes.forEach(r => { const b = bags[r.BagID]; if (!b) return; add(r.Name || r.Code || 'Rope', 1, vehs[b.VehicleID], comps[b.CompartmentID], b, '#/bag/' + b.BagID + '?rope=' + r.RopeID, 'rope'); });
+    st().large.forEach(l => { const v = vehs[l.VehicleID]; if (!v) return; add(l.Name, l.Qty, v, comps[l.CompartmentID], null, isBoat(v) ? '#/boat/' + v.VehicleID : compHref(v.VehicleID, comps[l.CompartmentID] ? l.CompartmentID : ''), 'large'); });
+    return out2.filter(p => p.name);
+  };
+  let all = null;
+  const locLine = p => (isBoat(p.v) ? '🚤 ' : '🚒 ') + esc(p.v.Name) + (p.c.Name ? ' › ' + esc(p.c.Name) : '') + (p.b ? ' › 🎒 ' + esc(p.b.Name) : p.extra === 'large' && !isBoat(p.v) ? ' › <i>not in a bag</i>' : '') +
+    (multiAg ? ' <span class="muted">(' + esc((ags[p.v.AgencyID] || {}).Name || '') + ')</span>' : '');
   const show = () => {
     const t = inp.value.trim().toLowerCase();
     if (onEmpty) onEmpty(!t);
     if (!t) { out.innerHTML = ''; return; }
     const words = t.split(/\s+/);
-    const hits = [];
+    // items: every word in the item name or where it is, at least one in the name
+    all = all || places();
+    const groups = new Map();
+    all.forEach(p => {
+      const nm = p.name.toLowerCase(), where = [p.v.Name, p.c.Name, p.b && p.b.Name, (ags[p.v.AgencyID] || {}).Name].join(' ').toLowerCase();
+      if (!words.some(w => nm.includes(w)) || !words.every(w => nm.includes(w) || where.includes(w))) return;
+      const k = nm.replace(/\s+/g, ' ');
+      if (!groups.has(k)) groups.set(k, { name: p.name, starts: nm.startsWith(words[0]), locs: [] });
+      groups.get(k).locs.push(p);
+    });
+    const items = [...groups.values()].sort((x, y) => (y.starts - x.starts) || x.name.localeCompare(y.name));
+    // bags by their own name / vehicle / compartment / code
+    const bagHits = [];
     st().bags.forEach(b => {
       const v = vehs[b.VehicleID] || {}; if (ag && v.AgencyID !== ag) return;
       const c = comps[b.CompartmentID] || {};
-      const inside = st().items.filter(i => i.BagID === b.BagID).map(i => i.Name).concat(st().ropes.filter(r => r.BagID === b.BagID).map(r => r.Name || r.Code));
       const own = [b.Name, v.Name, c.Name, (ags[v.AgencyID] || {}).Name, b.Code].join(' ').toLowerCase();
-      if (!words.every(w => own.includes(w) || inside.some(n => String(n).toLowerCase().includes(w)))) return;
-      const matchIn = words.some(w => !own.includes(w)) ? inside.filter(n => words.some(w => String(n).toLowerCase().includes(w))) : [];
-      hits.push({ b, v, c, matchIn, nameHit: String(b.Name).toLowerCase().includes(words[0]) });
+      if (!words.every(w => own.includes(w)) || !words.some(w => String(b.Name).toLowerCase().includes(w) || String(b.Code).toLowerCase().includes(w))) return;
+      bagHits.push({ b, v, c });
     });
-    hits.sort((x, y) => (y.nameHit - x.nameHit) || String(x.b.Name).localeCompare(String(y.b.Name)));
-    out.innerHTML = '<div class="list" style="margin-top:8px">' + hits.slice(0, 40).map(h => {
+    const nameScore = h => words.filter(w => String(h.b.Name).toLowerCase().includes(w)).length;
+    bagHits.sort((x, y) => (nameScore(y) - nameScore(x)) || String(x.b.Name).localeCompare(String(y.b.Name)));
+    const itemHtml = items.length ? '<div class="section-title">Items</div><div class="list">' + items.slice(0, 30).map(g => {
+      const tot = g.locs.reduce((n, p) => n + p.qty, 0);
+      return '<div class="li static itemhit"><div class="grow"><div class="t">' + esc(g.name) + (tot > 1 ? ' <span class="qty">× ' + tot + '</span>' : '') +
+        (g.locs.length > 1 ? ' <span class="muted small">· ' + g.locs.length + ' places</span>' : '') + '</div>' +
+        g.locs.map(p => '<a class="loc" href="' + p.href + '">' + locLine(p) + (p.qty > 1 ? ' <b>× ' + p.qty + '</b>' : '') + ' <span class="chev">›</span></a>').join('') + '</div></div>';
+    }).join('') + '</div>' + (items.length > 30 ? '<div class="small muted">Showing 30 of ' + items.length + ' items — type more to narrow it down.</div>' : '') : '';
+    const bagHtml = bagHits.length ? '<div class="section-title">Bags</div><div class="list">' + bagHits.slice(0, 30).map(h => {
       const s2 = bagStatus(h.b.BagID), dr = S.drafts['bag:' + h.b.BagID];
-      return '<a class="li" href="#/bag/' + h.b.BagID + '"><div class="grow"><div class="t">🎒 ' + esc(h.b.Name) + '</div><div class="s">' + esc([h.v.Name, h.c.Name, st().agencies.length > 1 && !ag ? (ags[h.v.AgencyID] || {}).Name : ''].filter(Boolean).join(' · ')) + '</div>' +
-        (h.matchIn.length ? '<div class="s">Has: ' + esc(h.matchIn.slice(0, 3).join(', ')) + (h.matchIn.length > 3 ? '…' : '') + '</div>' : '') +
+      return '<a class="li" href="#/bag/' + h.b.BagID + '"><div class="grow"><div class="t">🎒 ' + esc(h.b.Name) + '</div><div class="s">' + esc([h.v.Name, h.c.Name, multiAg ? (ags[h.v.AgencyID] || {}).Name : ''].filter(Boolean).join(' · ')) + '</div>' +
         '<div class="s">' + (dr ? '<b>Check in progress</b>' : s2.at ? 'Checked ' + fmtDT(s2.at) + ' · ' + esc(s2.by) : 'Never checked') + '</div></div>' +
         (s2.s === 'Deficient' ? '<span class="chip bad">' + plural(s2.n, 'problem') + '</span>' : '') + '<span class="chev">›</span></a>';
-    }).join('') + (hits.length ? '' : '<div class="empty">No bag matches “' + esc(inp.value.trim()) + '”.</div>') + '</div>' +
-      (hits.length > 40 ? '<div class="small muted">Showing 40 of ' + hits.length + ' — type more to narrow it down.</div>' : '');
+    }).join('') + '</div>' : '';
+    // "dive bag": the words name a bag and no item → just the bag, not every item inside it
+    const bagNamed = bagHits.some(h => words.every(w => String(h.b.Name).toLowerCase().includes(w)));
+    const itemNamed = items.some(g => words.every(w => g.name.toLowerCase().includes(w)));
+    out.innerHTML = '<div style="margin-top:4px">' + (bagNamed && !itemNamed ? bagHtml : itemHtml + bagHtml) +
+      (items.length || bagHits.length ? '' : '<div class="empty">Nothing on the rigs matches “' + esc(inp.value.trim()) + '”.</div>') + '</div>';
   };
   inp.oninput = show;
-  inp.onkeydown = e => { if (e.key === 'Enter') { const a = $('#bagHits a.li'); if (a) location.hash = a.getAttribute('href'); } };
+  inp.onkeydown = e => { if (e.key === 'Enter') { const a = $('#bagHits a'); if (a) location.hash = a.getAttribute('href'); } };
 }
 
 route(/^group$/, () => {
